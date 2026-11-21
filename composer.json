@@ -15,6 +15,7 @@
         "laravel/sanctum": "^4.0",
         "laravel/tinker": "^3.0",
         "laravel/ui": "^4.6",
+        "phpseclib/phpseclib": "^3.0.58",
         "spatie/laravel-activitylog": "^5.0",
         "spatie/laravel-permission": "^7.4",
         "yajra/laravel-datatables": "^13.0"

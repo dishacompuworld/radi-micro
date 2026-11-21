@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Models\Setting;
 use Illuminate\Console\Command;
+use RuntimeException;
 
 class OltListenCommand extends Command
 {
@@ -11,7 +12,7 @@ class OltListenCommand extends Command
 
     protected $description = 'Listen for OLT UDP logs on port 514';
 
-    public function handle(): int
+    public function handle(OltDisconnectionMonitor $disconnectionMonitor): int
     {
         $socket = socket_create(AF_INET, SOCK_DGRAM, SOL_UDP);
 
@@ -45,8 +46,6 @@ class OltListenCommand extends Command
                 continue;
             }
 
-            $parsed = $this->parseOltLog($payload);
-
             $line = sprintf(
                 "[%s] %s:%s %s\n",
                 now()->format('Y-m-d H:i:s'),
@@ -55,10 +54,14 @@ class OltListenCommand extends Command
                 $payload
             );
 
-            @file_put_contents($logFile, $line, FILE_APPEND | LOCK_EX);
+            $storedLine = $this->appendAndReadLogLine($logFile, $line);
             $this->trimLogFile($logFile, $this->getLogLimit());
 
+            $parsed = $this->parseStoredLogLine($storedLine);
+
             if ($parsed['matched']) {
+                $disconnectionMonitor->record($parsed);
+
                 $this->info(sprintf(
                     'source=%s device=%s serial=%s ont=%s pon=%s alarm=%s count=%s',
                     $sender,
@@ -73,6 +76,64 @@ class OltListenCommand extends Command
                 $this->warn('Unparsed OLT log: ' . $payload);
             }
         }
+    }
+
+    protected function appendAndReadLogLine(string $logFile, string $line): string
+    {
+        $handle = fopen($logFile, 'c+');
+
+        if ($handle === false) {
+            throw new RuntimeException("Unable to open OLT log file: {$logFile}");
+        }
+
+        $locked = false;
+
+        try {
+            if (! flock($handle, LOCK_EX)) {
+                throw new RuntimeException("Unable to lock OLT log file: {$logFile}");
+            }
+
+            $locked = true;
+
+            if (fseek($handle, 0, SEEK_END) !== 0) {
+                throw new RuntimeException("Unable to seek to the end of OLT log file: {$logFile}");
+            }
+
+            $bytesWritten = fwrite($handle, $line);
+            if ($bytesWritten !== strlen($line) || ! fflush($handle)) {
+                throw new RuntimeException("Unable to write the OLT log entry to: {$logFile}");
+            }
+
+            $end = ftell($handle);
+            if ($end === false || fseek($handle, $end - strlen($line)) !== 0) {
+                throw new RuntimeException("Unable to read back the latest OLT log entry from: {$logFile}");
+            }
+
+            $storedLine = fgets($handle);
+            if ($storedLine === false) {
+                throw new RuntimeException("Unable to read back the latest OLT log entry from: {$logFile}");
+            }
+
+            return $storedLine;
+        } finally {
+            if ($locked) {
+                flock($handle, LOCK_UN);
+            }
+
+            fclose($handle);
+        }
+    }
+
+    protected function parseStoredLogLine(string $line): array
+    {
+        if (! preg_match('/^\[[^\]]+\]\s*[^\s]+:\d+\s*(.*)$/', trim($line), $matches)) {
+            return [
+                'matched' => false,
+                'raw' => trim($line),
+            ];
+        }
+
+        return $this->parseOltLog($matches[1]);
     }
 
     protected function getLogLimit(): int
@@ -109,8 +170,10 @@ class OltListenCommand extends Command
             '/^\s*<\d+>\s*(?P<timestamp>\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+(?P<device>\S+)\s+(?P<event>\d+)\s+ONU\s+\(SN\s+(?P<serial>[A-Z0-9-]+)\)\s+(?P<ont>\d+)\s+in\s+PON\s+(?P<pon>\d+)\s+(?P<alarm>.+?)\s+(?P<count>\d+)\s+reported\.?\s*$/i',
             '/^\s*<\d+>\s*(?P<timestamp>\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+(?P<device>\S+)\s+(?P<event>\d+)\s+(?:\[[^\]]+\]\s*)?PON\s+(?P<pon>\d+)\s+ONU\(SN\s+(?P<serial>[A-Z0-9-]+)\)\s+(?P<ont>\d+)\s+(?P<alarm>.+?)\s*$/i',
             '/^\s*<\d+>\s*(?P<timestamp>\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+(?P<device>\S+)\s+(?P<event>\d+)\s+Signals\s+were\s+lost\s+for\s+ONU\s+\(SN\s+(?P<serial>[A-Z0-9-]+)\)\s+(?P<ont>\d+)\s+in\s+PON\s+(?P<pon>\d+)\.?\s*$/i',
+            '/^\s*<\d+>\s*(?P<timestamp>\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+(?P<device>\S+)\s+(?P<event>\d+)\s+Frames\s+were\s+lost\s+for\s+ONU\s+\(SN\s+(?P<serial>[A-Z0-9-]+)\)\s+(?P<ont>\d+)\s+in\s+PON\s+(?P<pon>\d+)\.?\s*$/i',
             '/^\s*<\d+>\s*(?P<timestamp>\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+(?P<device>\S+)\s+(?P<event>\d+)\s+ONU\s+\(SN\s+(?P<serial>[A-Z0-9-]+)\)\s+(?P<ont>\d+)\s+in\s+PON\s+(?P<pon>\d+)\s+last\s+down\s+causes?\s*:\s*(?P<alarm>.+?)\.?\s*$/i',
             '/^\s*<\d+>\s*(?P<timestamp>\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+(?P<device>\S+)\s+(?P<event>\d+)\s+ONU\s+\(SN\s+(?P<serial>[A-Z0-9-]+)\)\s+(?P<ont>\d+)\s+in\s+PON\s+(?P<pon>\d+)\s+was\s+disconnected(?:\s+by\s+.+?)?\.?\s*$/i',
+            '/^\s*<\d+>\s*(?P<timestamp>\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+(?P<device>\S+)\s+(?P<event>\d+)\s+ONU\s+\(SN\s+(?P<serial>[A-Z0-9-]+)\)\s+(?P<ont>\d+)\s+in\s+PON\s+(?P<pon>\d+)\s+was\s+connected\.?\s*$/i',
             '/^\s*<\d+>\s*(?P<timestamp>\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+(?P<device>\S+)\s+(?P<event>\d+)\s+Warn\s+of\s+dying-gasp\s+for\s+ONU\s+\(SN\s+(?P<serial>[A-Z0-9-]+)\)\s+(?P<ont>\d+)\s+in\s+PON\s+(?P<pon>\d+)\.?\s*$/i',
             '/^\s*<\d+>\s*(?P<timestamp>\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+(?P<device>\S+)\s+(?P<event>\d+)\s+ONU\s+(?P<ont>\d+)\s+in\s+PON\s+(?P<pon>\d+)\s+was\s+(?P<status>activated|deactivated)\s+successfully(?P<actor>\s+by\s+.+?)?\.?\s*$/i',
         ];
@@ -133,10 +196,14 @@ class OltListenCommand extends Command
                         );
                     } elseif (stripos($payload, 'dying-gasp') !== false) {
                         $alarm = 'Dying-gasp';
+                    } elseif (stripos($payload, 'Frames were lost') !== false) {
+                        $alarm = 'Frames were lost';
                     } elseif (stripos($payload, 'Signals were lost') !== false) {
                         $alarm = 'Signals were lost';
                     } elseif (stripos($payload, 'was disconnected') !== false) {
                         $alarm = 'ONU was disconnected';
+                    } elseif (stripos($payload, 'was connected') !== false) {
+                        $alarm = 'ONU was connected';
                     } elseif (stripos($payload, 'last down causes') !== false) {
                         $alarm = 'Last down causes';
                     }

@@ -56,3 +56,21 @@ If you discover a security vulnerability within Laravel, please send an e-mail t
 ## License
 
 The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+
+## Huawei MA5800 OLT dashboard
+
+The authenticated `huwaiedashboard` route polls the Huawei OLT using SNMPv2c and the Huawei GPON OID tables. Configure the new Huawei-only settings in `.env`; do not reuse the settings for another OLT:
+
+```dotenv
+HUAWEI_OLT_ACCESS_TECHNOLOGY=GPON
+HUAWEI_OLT_SNMP_HOST=192.0.2.10
+HUAWEI_OLT_SNMP_PORT=161
+HUAWEI_OLT_SNMP_COMMUNITY=your-read-only-community
+HUAWEI_OLT_SNMP_WRITE_COMMUNITY=your-write-community
+```
+
+Set `HUAWEI_OLT_ACCESS_TECHNOLOGY=EPON` for an EPON deployment. The PHP SNMP extension must be enabled, and the OLT must allow SNMP polling from the application server. Connected ONTs are derived from the Huawei ONT run-status table. The active PON count means PON interfaces with at least one online ONT.
+
+Service-port edits and deletes use the separate `HUAWEI_OLT_SNMP_WRITE_COMMUNITY`; do not reuse the read-only community unless the OLT is explicitly configured that way. Since this OLT rejects in-place VLAN/user-VLAN SETs and SNMP row creation, edits delete the existing row via SNMP, update the ONT line/service profile IDs from the selected template via CLI, and recreate the service port through the proven CLI command. Single-VLAN profiles determine the VLAN automatically; trunk edits retain the existing service VLAN. When adding service ports, Automatic numbering lets the OLT assign IDs; Manual numbering accepts an unused starting ID, and a trunk profile uses that ID plus the next three consecutive IDs. This may interrupt other services on the ONT, uses the OLT's traffic defaults, and does not preserve the old description. The submitted service-port ID must match the selected PON and ONT for edit/delete operations. Configure the write community only in the server environment, not in source control or chat.
+
+SNMP polling does not retrieve the OLT's historical event log. To show recent device events, configure the OLT to send syslog to the application server's UDP port (`HUAWEI_OLT_SYSLOG_PORT`, default `5514`) and run `php artisan huawei-olt:listen` as a supervised long-running process. Allow that UDP port through the server firewall. Received messages are kept in `storage/logs/huawei-olt-syslog.log`.

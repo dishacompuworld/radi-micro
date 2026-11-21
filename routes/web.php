@@ -18,6 +18,7 @@ use App\Http\Controllers\Auth\UserController;
 use App\Http\Controllers\LogController;
 use App\Http\Controllers\OltLogController;
 use App\Http\Controllers\AlertMessageController;
+use App\Http\Controllers\HuwaieSnmpController;
 use App\Http\Controllers\SettingController;
 use App\Http\Controllers\PrtgApiController;
 use App\Http\Controllers\SendMail;
@@ -162,6 +163,42 @@ Route::middleware('auth')->group(function () {
     Route::get('deregister', [FetchSNMP::class, 'deregistont'])->name('de.register');
     Route::get('registeront', [FetchSNMP::class, 'registont'])->name('ont.register');
     Route::get('rebootont', [FetchSNMP::class, 'rebootont'])->name('reboot.ont');
+
+    Route::get('huwaiedashboard', [HuwaieSnmpController::class, 'index'])->name('huwaie.dashboard');
+    Route::get('huwaiedashboard/add-ont', [HuwaieSnmpController::class, 'addOnt'])->name('huwaie.onts.create');
+    Route::post('huwaiedashboard/configuration/save', [HuwaieSnmpController::class, 'saveOltConfiguration'])
+        ->middleware('role:admin|super-admin')
+        ->name('huwaie.configuration.save');
+    Route::post('huwaiedashboard/onts/refresh', [HuwaieSnmpController::class, 'refreshOnts'])
+        ->middleware('role:admin|super-admin')
+        ->name('huwaie.onts.refresh');
+    Route::post('huwaiedashboard/onts/rx-power', [HuwaieSnmpController::class, 'refreshOntRxPower'])
+        ->middleware('role:admin|super-admin')
+        ->name('huwaie.onts.refresh-rx-power');
+    Route::get('huwaiedashboard/service-ports/list', [HuwaieSnmpController::class, 'servicePorts'])
+        ->name('huwaie.service-ports.list');
+    Route::post('huwaiedashboard/service-ports/status', [HuwaieSnmpController::class, 'updateServicePortStatus'])
+        ->middleware('role:admin|super-admin')
+        ->name('huwaie.service-ports.status');
+    Route::get('huwaiedashboard/service-ports', [HuwaieSnmpController::class, 'editService'])->name('huwaie.service-ports.index');
+    Route::post('huwaiedashboard/onts', [HuwaieSnmpController::class, 'storeOnt'])
+        ->middleware('role:admin|super-admin')
+        ->name('huwaie.onts.store');
+    Route::put('huwaiedashboard/onts', [HuwaieSnmpController::class, 'updateOnt'])
+        ->middleware('role:admin|super-admin')
+        ->name('huwaie.onts.update');
+    Route::delete('huwaiedashboard/onts', [HuwaieSnmpController::class, 'destroyOnt'])
+        ->middleware('role:admin|super-admin')
+        ->name('huwaie.onts.destroy');
+    Route::post('huwaiedashboard/service-ports', [HuwaieSnmpController::class, 'storeServicePort'])
+        ->middleware('role:admin|super-admin')
+        ->name('huwaie.service-ports.store');
+    Route::put('huwaiedashboard/service-ports', [HuwaieSnmpController::class, 'updateServicePort'])
+        ->middleware('role:admin|super-admin')
+        ->name('huwaie.service-ports.update');
+    Route::delete('huwaiedashboard/service-ports', [HuwaieSnmpController::class, 'destroyServicePort'])
+        ->middleware('role:admin|super-admin')
+        ->name('huwaie.service-ports.destroy');
 
     Route::get('whatsappmsg', [WaController::class, 'sendtext'])->name('whatsapp.msg');
     Route::post('send-image', [WaController::class, 'sendImage'])->name('send.image');
