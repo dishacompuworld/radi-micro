@@ -23,7 +23,7 @@ class HuaweiOltSnmpService
 
     private const SERVICE_FLOW_DESCRIPTION_OID = '.1.3.6.1.4.1.2011.5.14.5.2.1.17';
 
-    private const SERVICE_FLOW_INDEX_OFFSET = -1;
+    private const SERVICE_FLOW_INDEX_OFFSET = 1;
 
     private const GPON_ONT_ROW_STATUS_OID = '.1.3.6.1.4.1.2011.6.128.1.1.2.43.1.10';
 

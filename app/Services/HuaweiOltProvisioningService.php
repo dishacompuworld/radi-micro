@@ -74,15 +74,15 @@ class HuaweiOltProvisioningService
         $pon = $this->pon($ponIndex);
         $template = $this->template($profile);
         $vlans = $this->servicePortVlans($template, $vlan);
+
+        if ($manualStartingServicePortId === null) {
+            $manualStartingServicePortId = $this->nextAvailableServicePortId(count($vlans));
+        }
+
         $this->validateManualServicePortRange($manualStartingServicePortId, count($vlans));
         $commands = $this->servicePortCommands($pon, $ontId, $template, $vlan, $manualStartingServicePortId);
-        $existingPorts = $manualStartingServicePortId === null
-            ? null
-            : $this->servicePortsForOnt($pon, $ontId);
-
-        if ($existingPorts !== null) {
-            $this->assertManualServicePortIdsAvailable($existingPorts, $manualStartingServicePortId, count($vlans));
-        }
+        $existingPorts = $this->servicePortsForOnt($pon, $ontId);
+        $this->assertManualServicePortIdsAvailable($existingPorts, $manualStartingServicePortId, count($vlans));
 
         try {
             $this->createNamedServicePorts(
@@ -122,6 +122,11 @@ class HuaweiOltProvisioningService
         $vlans = $this->servicePortVlans($template, $vlan);
         $this->validateManualServicePortRange($manualStartingServicePortId, count($vlans));
         $existingPorts = $existingPorts ?? ($newOnt ? [] : $this->servicePortsForOnt($pon, $ontId));
+
+        if ($newOnt && $manualStartingServicePortId === null) {
+            $manualStartingServicePortId = $this->nextAvailableServicePortId(count($vlans));
+        }
+
         $existingIds = array_column($existingPorts, 'id');
 
         $this->cli->execute(
@@ -439,12 +444,58 @@ class HuaweiOltProvisioningService
                 $pon,
                 $ontId,
                 (int) $template['gemport'],
-                (string) $template['user_vlan'],
+                (string) $this->servicePortUserVlan($template, (int) $serviceVlan),
                 (string) $template['tag_transform'],
             );
         }
 
         return $commands;
+    }
+
+    private function servicePortUserVlan(array $template, int $serviceVlan): int|string
+    {
+        if (isset($template['user_vlans']) && is_array($template['user_vlans'])) {
+            $userVlan = $template['user_vlans'][$serviceVlan] ?? null;
+        } else {
+            $userVlan = $template['user_vlan'] ?? null;
+        }
+
+        if (! is_int($userVlan) && ! is_string($userVlan)) {
+            throw new RuntimeException("No valid user VLAN is configured for service VLAN {$serviceVlan}.");
+        }
+
+        return $userVlan;
+    }
+
+    private function nextAvailableServicePortId(int $count): int
+    {
+        $usedIds = [];
+
+        foreach ($this->snmp->servicePorts() as $servicePort) {
+            if (isset($servicePort['id']) && is_int($servicePort['id'])) {
+                $usedIds[$servicePort['id']] = true;
+            }
+        }
+
+        $lastStart = 32767 - $count + 1;
+
+        for ($start = 1; $start <= $lastStart; $start++) {
+            $available = true;
+
+            for ($offset = 0; $offset < $count; $offset++) {
+                if (isset($usedIds[$start + $offset])) {
+                    $available = false;
+                    $start += $offset;
+                    break;
+                }
+            }
+
+            if ($available) {
+                return $start;
+            }
+        }
+
+        throw new RuntimeException("No contiguous range of {$count} service-port IDs is available.");
     }
 
     private function validateManualServicePortRange(?int $startingId, int $count): void
@@ -453,7 +504,7 @@ class HuaweiOltProvisioningService
             return;
         }
 
-        if ($startingId < 1 || $startingId > PHP_INT_MAX - ($count - 1)) {
+        if ($startingId < 1 || $startingId > 32767 - ($count - 1)) {
             throw new RuntimeException('The manual service-port ID range is invalid.');
         }
     }

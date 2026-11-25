@@ -86,13 +86,18 @@ return [
             'tag_transform' => 'translate',
         ],
         'trunk' => [
-            'label' => 'Trunk — VLANs 8, 11, 50, 51 (line 25, service 11)',
+            'label' => 'TrunkLine — VLANs 8, 11, 50, 51 (line 25, service 11)',
             'line_profile_id' => 25,
             'service_profile_id' => 11,
             'gemport' => 1,
             'vlans' => [8, 11, 50, 51],
-            'user_vlan' => 'untagged',
-            'tag_transform' => 'default',
+            'user_vlans' => [
+                8 => 8,
+                11 => 11,
+                50 => 50,
+                51 => 51,
+            ],
+            'tag_transform' => 'translate',
         ],
     ],
     'syslog' => [

@@ -31,8 +31,8 @@ class HuaweiOltProvisioningServiceTest extends TestCase
                     'service_profile_id' => 11,
                     'gemport' => 1,
                     'vlans' => [8, 11, 50, 51],
-                    'user_vlan' => 'untagged',
-                    'tag_transform' => 'default',
+                    'user_vlans' => [8 => 8, 11 => 11, 50 => 50, 51 => 50],
+                    'tag_transform' => 'translate',
                 ],
                 'pppoe_vlan_8' => [
                     'line_profile_id' => 21,
@@ -72,6 +72,12 @@ class HuaweiOltProvisioningServiceTest extends TestCase
             ->method('nextAvailableOntId')
             ->with('4194320384')
             ->willReturn(3);
+        $snmp->expects($this->once())
+            ->method('servicePorts')
+            ->willReturn(array_map(
+                static fn (int $id): array => ['id' => $id],
+                range(1, 1023),
+            ));
         $cli = $this->createMock(HuaweiOltCliService::class);
         $execution = 0;
         $cli->expects($this->exactly(4))
@@ -88,7 +94,7 @@ class HuaweiOltProvisioningServiceTest extends TestCase
                     2 => [
                         'enable',
                         'config',
-                        'service-port vlan 8 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan untagged tag-transform default',
+                        'service-port 1024 vlan 8 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan untagged tag-transform default',
                     ],
                     3 => ['enable', 'display service-port port 0/2/0 ont 3'],
                     4 => ['enable', 'config', 'service-port desc 1024 description "Test ONT"'],
@@ -197,6 +203,12 @@ class HuaweiOltProvisioningServiceTest extends TestCase
     {
         $snmp = $this->createMock(HuaweiOltSnmpService::class);
         $snmp->expects($this->never())->method('dashboard');
+        $snmp->expects($this->once())
+            ->method('servicePorts')
+            ->willReturn(array_map(
+                static fn (int $id): array => ['id' => $id],
+                range(1, 1023),
+            ));
 
         $cli = $this->createMock(HuaweiOltCliService::class);
         $execution = 0;
@@ -209,10 +221,10 @@ class HuaweiOltProvisioningServiceTest extends TestCase
                     2 => [
                         'enable',
                         'config',
-                        'service-port vlan 8 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan untagged tag-transform default',
-                        'service-port vlan 11 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan untagged tag-transform default',
-                        'service-port vlan 50 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan untagged tag-transform default',
-                        'service-port vlan 51 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan untagged tag-transform default',
+                        'service-port 1024 vlan 8 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan 8 tag-transform translate',
+                        'service-port 1025 vlan 11 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan 11 tag-transform translate',
+                        'service-port 1026 vlan 50 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan 50 tag-transform translate',
+                        'service-port 1027 vlan 51 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan 50 tag-transform translate',
                     ],
                     3 => ['enable', 'display service-port port 0/2/0 ont 3'],
                     4 => [
@@ -254,10 +266,10 @@ class HuaweiOltProvisioningServiceTest extends TestCase
 
         $this->assertSame(
             [
-                'service-port vlan 8 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan untagged tag-transform default',
-                'service-port vlan 11 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan untagged tag-transform default',
-                'service-port vlan 50 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan untagged tag-transform default',
-                'service-port vlan 51 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan untagged tag-transform default',
+                'service-port 1024 vlan 8 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan 8 tag-transform translate',
+                'service-port 1025 vlan 11 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan 11 tag-transform translate',
+                'service-port 1026 vlan 50 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan 50 tag-transform translate',
+                'service-port 1027 vlan 51 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan 50 tag-transform translate',
             ],
             $service->addServicePorts('4194320384', 3, 'trunk', 'Customer Name'),
         );
@@ -277,10 +289,10 @@ class HuaweiOltProvisioningServiceTest extends TestCase
                     2 => [
                         'enable',
                         'config',
-                        'service-port 9001 vlan 8 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan untagged tag-transform default',
-                        'service-port 9002 vlan 11 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan untagged tag-transform default',
-                        'service-port 9003 vlan 50 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan untagged tag-transform default',
-                        'service-port 9004 vlan 51 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan untagged tag-transform default',
+                        'service-port 9001 vlan 8 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan 8 tag-transform translate',
+                        'service-port 9002 vlan 11 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan 11 tag-transform translate',
+                        'service-port 9003 vlan 50 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan 50 tag-transform translate',
+                        'service-port 9004 vlan 51 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan 50 tag-transform translate',
                     ],
                     3 => ['enable', 'display service-port port 0/2/0 ont 3'],
                     4 => [
@@ -321,10 +333,10 @@ class HuaweiOltProvisioningServiceTest extends TestCase
 
         $this->assertSame(
             [
-                'service-port 9001 vlan 8 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan untagged tag-transform default',
-                'service-port 9002 vlan 11 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan untagged tag-transform default',
-                'service-port 9003 vlan 50 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan untagged tag-transform default',
-                'service-port 9004 vlan 51 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan untagged tag-transform default',
+                'service-port 9001 vlan 8 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan 8 tag-transform translate',
+                'service-port 9002 vlan 11 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan 11 tag-transform translate',
+                'service-port 9003 vlan 50 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan 50 tag-transform translate',
+                'service-port 9004 vlan 51 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan 50 tag-transform translate',
             ],
             $service->addServicePorts('4194320384', 3, 'trunk', 'Customer Name', manualStartingServicePortId: 9001),
         );
@@ -612,7 +624,7 @@ class HuaweiOltProvisioningServiceTest extends TestCase
                     4 => [
                         'enable',
                         'config',
-                        'service-port vlan 50 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan untagged tag-transform default',
+                        'service-port vlan 50 gpon 0/2/0 ont 3 gemport 1 multi-service user-vlan 50 tag-transform translate',
                     ],
                     5 => ['enable', 'display service-port port 0/2/0 ont 3'],
                 ];
