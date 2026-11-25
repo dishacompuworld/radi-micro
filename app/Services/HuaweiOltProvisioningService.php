@@ -60,7 +60,7 @@ class HuaweiOltProvisioningService
             );
         }
 
-        return ['ont_id' => $ontId, 'pon' => $pon];
+        return ['ont_id' => $ontId, 'pon' => $pon, 'pon_index' => $ponIndex];
     }
 
     public function addServicePorts(

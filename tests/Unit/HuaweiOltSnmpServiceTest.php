@@ -34,6 +34,27 @@ class HuaweiOltSnmpServiceTest extends TestCase
         );
     }
 
+    public function test_it_includes_gpon_last_down_causes_in_the_dashboard_snapshot(): void
+    {
+        config([
+            'huawei_olt.access_technology' => 'GPON',
+            'huawei_olt.pon_ports' => ['4194320384' => '0/2/0'],
+        ]);
+        $service = new FakeHuaweiOltSnmpService([
+            '1.3.6.1.4.1.2011.6.128.1.1.2.46.1.15.4194320384.3' => '2',
+            '1.3.6.1.4.1.2011.6.128.1.1.2.46.1.24.4194320384.3' => '13',
+            '1.3.6.1.4.1.2011.6.128.1.1.2.51.1.4.4194320384.3' => '-1990',
+        ]);
+        $service->getResponses = ['OLT description', 'Test OLT', '100'];
+
+        $snapshot = $service->dashboard();
+
+        $this->assertTrue($snapshot['lastDownCauseAvailable']);
+        $this->assertSame(13, $snapshot['onts'][0]['last_down_cause']);
+        $this->assertTrue($snapshot['rxPowerAvailable']);
+        $this->assertSame('-19.90 dBm', $snapshot['onts'][0]['rx_power']);
+    }
+
     public function test_it_sends_the_combined_data_and_configuration_save_request(): void
     {
         $service = new FakeHuaweiOltSnmpService([]);
@@ -60,20 +81,52 @@ class HuaweiOltSnmpServiceTest extends TestCase
         ]));
     }
 
-    public function test_it_reads_and_formats_the_rx_power_for_the_requested_ont(): void
+    public function test_it_reads_status_rx_power_and_last_activity_for_the_requested_ont(): void
     {
         config([
             'huawei_olt.access_technology' => 'GPON',
             'huawei_olt.pon_ports' => ['4194320384' => '0/2/0'],
         ]);
         $service = new FakeHuaweiOltSnmpService([]);
-        $service->getResponse = '-1990';
+        $service->getResponses = ['1', '-1990', '2026-11-21 10:30:00', '13'];
 
-        $this->assertSame('-19.90 dBm', $service->ontRxPower('4194320384', 3));
+        $this->assertSame([
+            'status' => 'Online',
+            'rx_power' => '-19.90 dBm',
+            'last_activity' => '2026-11-21 10:30:00',
+            'last_down_cause' => 13,
+        ], $service->ontTelemetry('4194320384', 3));
         $this->assertSame(
-            '.1.3.6.1.4.1.2011.6.128.1.1.2.51.1.4.4194320384.3',
-            $service->getCalls[0]['oid'],
+            [
+                '.1.3.6.1.4.1.2011.6.128.1.1.2.46.1.15.4194320384.3',
+                '.1.3.6.1.4.1.2011.6.128.1.1.2.51.1.4.4194320384.3',
+                '.1.3.6.1.4.1.2011.6.128.1.1.2.46.1.22.4194320384.3',
+                '.1.3.6.1.4.1.2011.6.128.1.1.2.46.1.24.4194320384.3',
+            ],
+            array_column($service->getCalls, 'oid'),
         );
+    }
+
+    public function test_it_uses_the_epon_status_and_last_activity_oids_for_telemetry(): void
+    {
+        config([
+            'huawei_olt.access_technology' => 'EPON',
+            'huawei_olt.pon_ports' => ['4194320384' => '0/2/0'],
+        ]);
+        $service = new FakeHuaweiOltSnmpService([]);
+        $service->getResponses = ['2', '-2000', '2026-11-20 09:15:00'];
+
+        $this->assertSame([
+            'status' => 'Offline',
+            'rx_power' => '-20.00 dBm',
+            'last_activity' => '2026-11-20 09:15:00',
+            'last_down_cause' => null,
+        ], $service->ontTelemetry('4194320384', 3));
+        $this->assertSame([
+            '.1.3.6.1.4.1.2011.6.128.1.1.2.57.1.15.4194320384.3',
+            '.1.3.6.1.4.1.2011.6.128.1.1.2.104.1.5.4194320384.3',
+            '.1.3.6.1.4.1.2011.6.128.1.1.2.57.1.23.4194320384.3',
+        ], array_column($service->getCalls, 'oid'));
     }
 
     public function test_it_discovers_unregistered_onts_on_the_third_configured_pon_port(): void
@@ -241,6 +294,7 @@ class HuaweiOltSnmpServiceTest extends TestCase
                 'tag_transform' => 'translate',
                 'description' => 'Navin Nardas Ftth',
                 'admin_status' => 'Active',
+                'admin_status_code' => 1,
                 'oper_status' => 'Up',
                 'status' => 'Active',
             ],
@@ -255,6 +309,7 @@ class HuaweiOltSnmpServiceTest extends TestCase
                 'tag_transform' => 'default (add)',
                 'description' => '',
                 'admin_status' => 'Not in service',
+                'admin_status_code' => 2,
                 'oper_status' => 'Down',
                 'status' => 'Not in service',
             ],
@@ -281,6 +336,62 @@ class HuaweiOltSnmpServiceTest extends TestCase
         $this->assertSame([6], $service->setCalls[0]['values']);
         $this->assertArrayNotHasKey($rowStatusOid, $service->rows);
         $this->assertArrayNotHasKey($ontStatusOid, $service->rows);
+    }
+
+    public function test_it_reboots_a_registered_gpon_ont_with_the_huawei_reset_oid(): void
+    {
+        config([
+            'huawei_olt.access_technology' => 'GPON',
+            'huawei_olt.pon_ports' => ['4194320384' => '0/2/0'],
+        ]);
+        $service = new FakeHuaweiOltSnmpService([]);
+        $service->getResponse = '1';
+
+        $service->rebootOnt('4194320384', 3);
+
+        $this->assertSame(
+            '.1.3.6.1.4.1.2011.6.128.1.1.2.46.1.2.4194320384.3',
+            $service->setCalls[0]['oids'][0],
+        );
+        $this->assertSame(['i'], $service->setCalls[0]['types']);
+        $this->assertSame([1], $service->setCalls[0]['values']);
+        $this->assertSame('write-only', $service->setCalls[0]['community']);
+    }
+
+    public function test_it_does_not_reboot_an_ont_that_is_not_present_on_the_olt(): void
+    {
+        config([
+            'huawei_olt.access_technology' => 'GPON',
+            'huawei_olt.pon_ports' => ['4194320384' => '0/2/0'],
+        ]);
+        $service = new FakeHuaweiOltSnmpService([]);
+
+        try {
+            $service->rebootOnt('4194320384', 3);
+            $this->fail('A missing ONT must not be rebooted.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('was not found', $exception->getMessage());
+        }
+
+        $this->assertSame([], $service->setCalls);
+    }
+
+    public function test_it_uses_the_epon_reset_oid_when_configured_for_epon(): void
+    {
+        config([
+            'huawei_olt.access_technology' => 'EPON',
+            'huawei_olt.pon_ports' => ['4194320384' => '0/2/0'],
+        ]);
+        $service = new FakeHuaweiOltSnmpService([]);
+        $service->getResponse = '2';
+
+        $service->rebootOnt('4194320384', 3);
+
+        $this->assertSame(
+            '.1.3.6.1.4.1.2011.6.128.1.1.2.57.1.2.4194320384.3',
+            $service->setCalls[0]['oids'][0],
+        );
+        $this->assertSame([1], $service->setCalls[0]['values']);
     }
 
     private function serviceFlowRow(int $rowIndex): array

@@ -25,6 +25,21 @@ return Application::configure(basePath: dirname(__DIR__))
         $schedule->command('subscribers:count-active')
             ->dailyAt('23:30')
             ->withoutOverlapping();
+
+        foreach ([
+            '09:00' => '09:03',
+            '00:00' => '00:03',
+            '15:00' => '15:03',
+            '18:00' => '18:03',
+        ] as $ontTime => $servicePortTime) {
+            $schedule->command('huawei:fetch-onts')
+                ->dailyAt($ontTime)
+                ->withoutOverlapping();
+
+            $schedule->command('huawei:fetch-service-ports')
+                ->dailyAt($servicePortTime)
+                ->withoutOverlapping();
+        }
     })
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->alias([

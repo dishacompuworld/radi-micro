@@ -305,7 +305,7 @@
             @php
                 $isHOltActive = request()->routeIs('huwaie.*');
             @endphp
-            @can('show-op-power')
+            @can('huwaie-olt')
             <li class="menu-item {{ $isHOltActive ? 'active open' : '' }}">
               <a href="javascript:void(0);" class="menu-link menu-toggle">
                 <i class="menu-icon tf-icons bx bx-network-chart"></i>
@@ -320,20 +320,16 @@
                 </li>
                 <li class="menu-item {{ request()->routeIs('huwaie.onts.create') ? 'active' : '' }}">
                   <a href="{{ route('huwaie.onts.create') }}" class="menu-link">
-                    <div data-i18n="Add ONT">Add ONT</div>
+                    <div data-i18n="Add ONT">ONTs</div>
                   </a>
                 </li>
+                @can('huwaie-service-port')
                 <li class="menu-item {{ request()->routeIs('huwaie.service-ports.list') ? 'active' : '' }}">
                   <a href="{{ route('huwaie.service-ports.list') }}" class="menu-link">
                     <div data-i18n="Edit Service">Service-Port</div>
                   </a>
                 </li>
-                <li class="menu-item {{ request()->routeIs('huwaie.service-ports.index') ? 'active' : '' }}">
-                  <a href="{{ route('huwaie.service-ports.index') }}" class="menu-link">
-                    <div data-i18n="Edit Service">Edit Service-Port</div>
-                  </a>
-                </li>
-                
+                @endcan
               </ul>
             </li>
             @endcan

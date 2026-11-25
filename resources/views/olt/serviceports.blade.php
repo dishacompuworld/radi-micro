@@ -30,11 +30,29 @@
     @if($errors->has('huawei_olt'))
         <div class="alert alert-danger" role="alert">{{ $errors->first('huawei_olt') }}</div>
     @endif
+    <div id="service-port-action-feedback" class="alert d-none" role="status" aria-live="polite"></div>
 
     <div class="card">
         <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
             <h5 class="mb-0">Huawei OLT Service Ports</h5>
-            <span class="text-muted small">{{ count($servicePorts) }} service port(s)</span>
+            <div class="d-flex flex-wrap align-items-center justify-content-end gap-2">
+                <span class="text-muted small">
+                    <span id="service-port-count">{{ count($servicePorts) }}</span> service port(s)
+                    @if($servicePortsFetchedAt)
+                        · fetched {{ \Illuminate\Support\Carbon::parse($servicePortsFetchedAt)->format('d M Y, H:i:s') }}
+                    @else
+                        · not fetched yet
+                    @endif
+                </span>
+                @hasanyrole('admin|super-admin')
+                    <form id="service-ports-refresh-form" method="POST" action="{{ route('huwaie.service-ports.refresh') }}" class="m-0">
+                        @csrf
+                        <button id="service-ports-refresh-button" type="submit" class="btn btn-sm btn-outline-primary text-nowrap">
+                            <i class="bx bx-refresh me-1"></i>Fetch from OLT
+                        </button>
+                    </form>
+                @endhasanyrole
+            </div>
         </div>
         <div class="card-body p-0">
             <div class="table-responsive">
@@ -44,13 +62,12 @@
                         <th>Service Port</th>
                         <th>PON</th>
                         <th>ONT ID</th>
-                        <th>Type</th>
                         <th>S-VLAN</th>
                         <th>C-VLAN</th>
                         <th>Tag Transform</th>
                         <th class="text-start">Description</th>
                         <th>Admin Status</th>
-                        <th>Oper Status</th>
+                        <th>Status</th>
                         <th>Actions</th>
                     </tr>
                 </thead>
@@ -60,7 +77,6 @@
                             <td>{{ $servicePort['id'] }}</td>
                             <td>{{ $servicePort['pon'] }}</td>
                             <td>{{ $servicePort['ont_id'] }}</td>
-                            <td>{{ $servicePort['flow_type'] }}</td>
                             <td>{{ $servicePort['vlan'] }}</td>
                             <td>{{ $servicePort['user_vlan'] }}</td>
                             <td>{{ $servicePort['tag_transform'] }}</td>
@@ -97,8 +113,8 @@
                                                     </button>
                                                 </form>
                                             @endif
-                                            <form method="POST" action="{{ route('huwaie.service-ports.destroy') }}" class="m-0"
-                                                  onsubmit="return confirm('Delete service port {{ $servicePort['id'] }} for PON {{ $servicePort['pon'] }}, ONT {{ $servicePort['ont_id'] }}?');">
+                                            <form method="POST" action="{{ route('huwaie.service-ports.destroy') }}" class="m-0 service-port-delete-form"
+                                                  data-confirm-message="Delete service port {{ $servicePort['id'] }} for PON {{ $servicePort['pon'] }}, ONT {{ $servicePort['ont_id'] }}?">
                                                 @csrf
                                                 @method('DELETE')
                                                 <input type="hidden" name="service_port_id" value="{{ $servicePort['id'] }}">
@@ -173,7 +189,7 @@
     padding: 0.4rem 0.55rem;
     vertical-align: middle;
 }
-#huawei-service-ports-table td:nth-child(8) {
+#huawei-service-ports-table td:nth-child(7) {
     max-width: 18rem;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -196,6 +212,17 @@
 </style>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
+    const refreshForm = document.getElementById('service-ports-refresh-form');
+    if (refreshForm) {
+        refreshForm.addEventListener('submit', function () {
+            const button = document.getElementById('service-ports-refresh-button');
+            if (button) {
+                button.disabled = true;
+                button.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status" aria-label="Fetching"></span>Fetching...';
+            }
+        });
+    }
+
     if (window.jQuery && jQuery.fn.DataTable && document.querySelector('#huawei-service-ports-table')) {
         jQuery('#huawei-service-ports-table').DataTable({
             pageLength: 25,
@@ -204,9 +231,9 @@ document.addEventListener('DOMContentLoaded', function () {
             order: [[0, 'asc']],
             autoWidth: false,
             columnDefs: [
-                { orderable: false, searchable: false, targets: 10 },
-                { className: 'text-center text-nowrap', targets: [0, 1, 2, 3, 4, 5, 6, 8, 9, 10] },
-                { className: 'text-start', targets: 7 },
+                { orderable: false, searchable: false, targets: 9 },
+                { className: 'text-center text-nowrap', targets: [0, 1, 2, 3, 4, 6, 7, 8, 9] },
+                { className: 'text-start', targets: 6 },
             ],
             layout: {
                 topStart: 'pageLength',
@@ -219,6 +246,65 @@ document.addEventListener('DOMContentLoaded', function () {
                 emptyTable: 'No service ports were returned by the Huawei OLT.',
             },
         });
+    }
+});
+
+document.addEventListener('submit', async function (event) {
+    const form = event.target.closest('.service-port-delete-form');
+    if (!form) {
+        return;
+    }
+
+    event.preventDefault();
+    if (!window.confirm(form.dataset.confirmMessage || 'Delete this service port?')) {
+        return;
+    }
+
+    const button = form.querySelector('button[type="submit"]');
+    const originalContent = button.innerHTML;
+    const row = form.closest('tr');
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    button.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-label="Deleting"></span>';
+
+    try {
+        const response = await fetch(form.action, {
+            method: 'POST',
+            headers: {
+                'Accept': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+            },
+            body: new FormData(form),
+            credentials: 'same-origin',
+        });
+        const result = await response.json().catch(function () {
+            return {};
+        });
+
+        if (!response.ok || result.success !== true) {
+            throw new Error(result.message || 'The service port could not be deleted.');
+        }
+
+        if (window.jQuery && jQuery.fn.DataTable && jQuery.fn.DataTable.isDataTable('#huawei-service-ports-table')) {
+            const table = jQuery('#huawei-service-ports-table').DataTable();
+            table.row(row).remove().draw(false);
+            document.getElementById('service-port-count').textContent = table.rows().count();
+        } else {
+            row.remove();
+            document.getElementById('service-port-count').textContent =
+                document.querySelectorAll('#huawei-service-ports-table tbody tr').length;
+        }
+
+        const feedback = document.getElementById('service-port-action-feedback');
+        feedback.className = 'alert alert-success';
+        feedback.textContent = result.message || 'Service port deleted successfully.';
+    } catch (error) {
+        button.disabled = false;
+        button.removeAttribute('aria-busy');
+        button.innerHTML = originalContent;
+        const feedback = document.getElementById('service-port-action-feedback');
+        feedback.className = 'alert alert-danger';
+        feedback.textContent = error.message || 'The service port could not be deleted.';
     }
 });
 </script>

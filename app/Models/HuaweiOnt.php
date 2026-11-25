@@ -15,6 +15,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
     'status',
     'rx_power',
     'last_activity',
+    'last_down_cause',
     'user_id',
 ])]
 class HuaweiOnt extends Model

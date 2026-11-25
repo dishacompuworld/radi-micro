@@ -9,7 +9,7 @@
                 <ol class="breadcrumb breadcrumb-style1 mb-0">
                     <li class="breadcrumb-item"><a href="{{ route('dashboard') }}">Dashboard</a></li>
                     <li class="breadcrumb-item"><a href="{{ route('huwaie.dashboard') }}">Huawei OLT</a></li>
-                    <li class="breadcrumb-item active">Add ONT</li>
+                    <li class="breadcrumb-item active">ONTs</li>
                 </ol>
             </nav>
         </div>
@@ -31,10 +31,11 @@
         <div class="alert alert-danger" role="alert">{{ $errors->first('huawei_olt') }}</div>
     @endif
 
+    @can('huwaie-discover-ont')
     <div id="add-ont" class="card mb-4">
         <div class="card-header d-flex justify-content-between align-items-center">
             <h5 class="mb-0">Detected new ONTs</h5>
-            <span class="text-muted small">{{ count($discoveredOnts ?? []) }} awaiting registration</span>
+            <span class="text-muted small"><span id="discovered-ont-count">{{ count($discoveredOnts ?? []) }}</span> awaiting registration</span>
         </div>
         <div class="table-responsive">
             <table class="table table-hover mb-0">
@@ -49,11 +50,11 @@
                 </thead>
                 <tbody>
                     @forelse($discoveredOnts ?? [] as $candidate)
-                        <tr>
+                        <tr data-discovered-ont-row>
                             <td>{{ $candidate['pon'] }}</td>
                             <td class="fw-semibold">{{ $candidate['serial'] }}</td>
                             <td colspan="3">
-                                <form method="POST" action="{{ route('huwaie.onts.store') }}" class="row g-2 align-items-center">
+                                <form method="POST" action="{{ route('huwaie.onts.store') }}" class="row g-2 align-items-center ont-add-form">
                                     @csrf
                                     <input type="hidden" name="serial" value="{{ $candidate['serial'] }}">
                                     <div class="col-lg-5">
@@ -90,12 +91,24 @@
         </div>
     </div>
 
+    @endcan
     <div class="card">
         <div class="card-header d-flex justify-content-between align-items-center">
             <div>
-                <h5 class="mb-0">ONTs</h5>
-                <span class="text-muted small">{{ count($onts) }} stored</span>
+                <h5 class="mb-0">{{ $readOnlyOntList ? 'Critical signal maintenance list' : 'ONTs' }}</h5>
+                <span class="text-muted small">
+                    <span id="stored-ont-count">{{ count($onts) }}</span>
+                    {{ $ontFilter === 'fiber' ? 'fiber faults shown' : ($ontFilter === 'critical-signal' ? 'live critical signals · weakest first' : 'stored') }}
+                    @if($ontFilter)
+                        · <a href="{{ route('huwaie.onts.create') }}">Show all</a>
+                    @endif
+                </span>
+                @if($readOnlyOntList)
+                    <div class="small text-muted">Prioritized by lowest RX power; only currently online ONTs below -27.5 dBm are listed.</div>
+                @endif
             </div>
+            @if(!$readOnlyOntList)
+            @can('fetch-huwaie-ont')
             <form method="POST" action="{{ route('huwaie.onts.refresh') }}"
                   onsubmit="return confirm('Replace the saved ONT list with the current registered ONTs from the Huawei OLT?');">
                 @csrf
@@ -103,7 +116,10 @@
                     <i class="bx bx-refresh me-1"></i>Fetch ONTs
                 </button>
             </form>
+            @endcan
+            @endif
         </div>
+        <div id="ont-action-feedback" class="alert d-none mx-3 mt-3" role="status" aria-live="polite"></div>
         <div class="table-responsive">
             <table id="huawei-onts-table" class="datatable table table-sm table-hover text-nowrap align-middle mb-0">
                 <thead>
@@ -113,67 +129,27 @@
                         <th>Description</th>
                         <th>Serial number</th>
                         <th>Status</th>
-                        <th>Optical RX power</th>
+                        <th>Last down cause</th>
+                        <th>RX Power</th>
                         <th>Last activity</th>
+                        @unless($readOnlyOntList)
                         <th>Actions</th>
+                        @endunless
                     </tr>
                 </thead>
                 <tbody>
                     @forelse($onts as $ont)
-                        <tr>
-                            <td class="fw-semibold">{{ $ont['id'] }}</td>
-                            <td>{{ $ont['pon'] }}</td>
-                            <td>{{ $ont['description'] ?? '—' }}</td>
-                            <td>{{ $ont['serial'] ?? '—' }}</td>
-                            <td>
-                                <span class="badge bg-label-{{ $ont['status'] === 'Online' ? 'success' : ($ont['status'] === 'Offline' ? 'secondary' : 'warning') }}">
-                                    {{ $ont['status'] }}
-                                </span>
-                            </td>
-                            <td>{{ $ont['rx_power'] ?? '—' }}</td>
-                            <td>{{ $ont['last_activity'] ?? '—' }}</td>
-                            <td>
-                                <div class="d-inline-flex align-items-center gap-1">
-                                    <form method="POST" action="{{ route('huwaie.onts.refresh-rx-power') }}" class="d-inline">
-                                        @csrf
-                                        <input type="hidden" name="pon_index" value="{{ $ont['pon_index'] }}">
-                                        <input type="hidden" name="ont_id" value="{{ $ont['id'] }}">
-                                        <button class="btn btn-sm btn-outline-info ont-action-button" type="submit" title="Refresh optical RX power" aria-label="Refresh optical RX power">
-                                            <i class="bx bx-refresh"></i>
-                                        </button>
-                                    </form>
-                                    <details class="ont-edit-details">
-                                        <summary class="btn btn-sm btn-outline-primary ont-action-button" title="Edit description" aria-label="Edit description">
-                                            <i class="bx bx-edit-alt"></i>
-                                        </summary>
-                                        <form method="POST" action="{{ route('huwaie.onts.update') }}" class="ont-edit-form">
-                                            @csrf
-                                            @method('PUT')
-                                            <input type="hidden" name="pon_index" value="{{ $ont['pon_index'] }}">
-                                            <input type="hidden" name="ont_id" value="{{ $ont['id'] }}">
-                                            <input name="description" class="form-control form-control-sm ont-description-input" maxlength="32" pattern="[A-Za-z0-9 _.-]+" value="{{ $ont['description'] ?? '' }}" aria-label="ONT description" required>
-                                            <button class="btn btn-sm btn-primary ont-action-button" type="submit" title="Save description" aria-label="Save description">
-                                                <i class="bx bx-save"></i>
-                                            </button>
-                                        </form>
-                                    </details>
-                                    <form method="POST" action="{{ route('huwaie.onts.destroy') }}" class="d-inline" onsubmit="return confirm('Delete this ONT and its service ports from the Huawei OLT and database?');">
-                                        @csrf
-                                        @method('DELETE')
-                                        <input type="hidden" name="pon_index" value="{{ $ont['pon_index'] }}">
-                                        <input type="hidden" name="ont_id" value="{{ $ont['id'] }}">
-                                        <input type="hidden" name="confirm" value="1">
-                                        <button class="btn btn-sm btn-outline-danger ont-action-button" type="submit" title="Delete ONT" aria-label="Delete ONT">
-                                            <i class="bx bx-trash"></i>
-                                        </button>
-                                    </form>
-                                </div>
-                            </td>
-                        </tr>
+                        @include('olt.partials.ont-row', ['ont' => $ont, 'readOnly' => $readOnlyOntList])
                     @empty
                         <tr>
-                            <td colspan="8" class="text-center text-muted py-4">
-                                No ONTs are saved yet. Use Fetch ONTs to load the registered ONTs from the Huawei OLT.
+                            <td colspan="{{ $readOnlyOntList ? 8 : 9 }}" class="text-center text-muted py-4">
+                                @if($ontFilter === 'fiber')
+                                    No stored ONTs currently match the fiber-fault filter.
+                                @elseif($ontFilter === 'critical-signal')
+                                    No online ONTs currently have RX power below -27.5 dBm.
+                                @else
+                                    No ONTs are saved yet. Use Fetch ONTs to load the registered ONTs from the Huawei OLT.
+                                @endif
                             </td>
                         </tr>
                     @endforelse
@@ -182,9 +158,32 @@
         </div>
     </div>
 </div>
+
+<div class="modal fade" id="ont-delete-confirmation" tabindex="-1" aria-labelledby="ont-delete-confirmation-title" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="ont-delete-confirmation-title">Confirm ONT deletion</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="No"></button>
+            </div>
+            <div class="modal-body">Are you sure want to delete this ont and its service-port?</div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline-secondary" id="cancel-ont-delete">No</button>
+                <button type="button" class="btn btn-danger" id="confirm-ont-delete">Yes</button>
+            </div>
+        </div>
+    </div>
+</div>
 @endsection
 
 @push('page-js')
+@php
+    $ontTableOrder = $ontFilter === 'critical-signal' ? [[6, 'asc']] : [[0, 'asc'], [1, 'asc']];
+    $ontTableColumnDefs = $readOnlyOntList ? [] : [
+        ['orderable' => false, 'targets' => 8],
+        ['searchable' => false, 'targets' => 8],
+    ];
+@endphp
 <style>
 #huawei-onts-table_wrapper {
     padding: 0.75rem 1rem 0;
@@ -223,11 +222,31 @@
 #huawei-onts-table {
     font-size: 0.875rem;
     white-space: nowrap;
+    table-layout: fixed;
+    min-width: 1050px;
 }
 #huawei-onts-table th,
 #huawei-onts-table td {
     padding: 0.35rem 0.55rem;
     vertical-align: middle;
+}
+#huawei-onts-table th:nth-child(3),
+#huawei-onts-table td:nth-child(3) {
+    width: 12%;
+}
+#huawei-onts-table th:nth-child(7),
+#huawei-onts-table td:nth-child(7) {
+    width: 8%;
+}
+#huawei-onts-table th:nth-child(9),
+#huawei-onts-table td:nth-child(9) {
+    width: 18%;
+}
+#huawei-onts-table td:nth-child(3),
+#huawei-onts-table td:nth-child(6),
+#huawei-onts-table td:nth-child(7) {
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 #huawei-onts-table .ont-action-button {
     display: inline-flex;
@@ -261,6 +280,14 @@
 #huawei-onts-table .ont-description-input {
     width: 11rem;
 }
+@keyframes ont-action-icon-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+#huawei-onts-table .ont-action-button.is-loading i {
+    animation: ont-action-icon-spin 0.8s linear infinite;
+}
 @media (max-width: 575.98px) {
     #huawei-onts-table_wrapper .dt-layout-row,
     #huawei-onts-table_wrapper .dt-layout-row:first-child {
@@ -278,28 +305,407 @@
 }
 </style>
 <script>
+function showOntActionMessage(success, message) {
+    const feedback = document.getElementById('ont-action-feedback');
+    if (!feedback) {
+        return;
+    }
+
+    feedback.className = 'alert mx-3 mt-3 ' + (success ? 'alert-success' : 'alert-danger');
+    feedback.textContent = message;
+}
+
+let pendingOntDeleteForm = null;
+let ontDeleteModal = null;
+let ontDeleteInProgress = false;
+
+function setDeleteButtonLoading(button, label) {
+    const originalContent = button.innerHTML;
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    button.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-label="' + label + '"></span>';
+
+    return function () {
+        button.disabled = false;
+        button.removeAttribute('aria-busy');
+        button.innerHTML = originalContent;
+    };
+}
+
+function removeOntTableRow(row) {
+    if (window.jQuery && jQuery.fn.DataTable && jQuery.fn.DataTable.isDataTable('#huawei-onts-table')) {
+        const table = jQuery('#huawei-onts-table').DataTable();
+        table.row(row).remove().draw(false);
+        document.getElementById('stored-ont-count').textContent = table.rows().count();
+        return;
+    }
+
+    row.remove();
+    document.getElementById('stored-ont-count').textContent =
+        document.querySelectorAll('#huawei-onts-table tbody tr[data-ont-key]').length;
+}
+
 document.addEventListener('DOMContentLoaded', function () {
     if (window.jQuery && jQuery.fn.DataTable && document.querySelector('#huawei-onts-table')) {
         jQuery('#huawei-onts-table').DataTable({
             pageLength: 25,
             lengthMenu: [25, 50, 100],
             scrollX: true,
-            order: [[0, 'asc'], [1, 'asc']],
+            order: @json($ontTableOrder),
             layout: {
                 topStart: 'pageLength',
                 topEnd: 'search',
                 bottomStart: 'info',
                 bottomEnd: 'paging',
             },
-            columnDefs: [
-                { orderable: false, targets: 7 },
-                { searchable: false, targets: 7 },
-            ],
+            columnDefs: @json($ontTableColumnDefs),
             language: {
                 search: 'Search ONTs:',
                 emptyTable: 'No ONTs were returned by the configured Huawei MIB table.',
             },
         });
+    }
+
+    const deleteModalElement = document.getElementById('ont-delete-confirmation');
+    if (deleteModalElement && window.bootstrap && bootstrap.Modal) {
+        ontDeleteModal = bootstrap.Modal.getOrCreateInstance(deleteModalElement, {
+            backdrop: 'static',
+            keyboard: false,
+        });
+        document.getElementById('confirm-ont-delete').addEventListener('click', async function () {
+            if (!pendingOntDeleteForm) {
+                return;
+            }
+
+            const form = pendingOntDeleteForm;
+            const confirmButton = document.getElementById('confirm-ont-delete');
+            const cancelButton = document.getElementById('cancel-ont-delete');
+            const closeButton = deleteModalElement.querySelector('.btn-close');
+            const row = form.closest('tr');
+            const deleteButton = form.querySelector('button[type="submit"]');
+            const restoreConfirmButton = setDeleteButtonLoading(confirmButton, 'Deleting');
+            const restoreDeleteButton = setDeleteButtonLoading(deleteButton, 'Deleting');
+            ontDeleteInProgress = true;
+            cancelButton.disabled = true;
+            closeButton.disabled = true;
+
+            try {
+                const response = await fetch(form.action, {
+                    method: 'POST',
+                    headers: {
+                        'Accept': 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest',
+                    },
+                    body: new FormData(form),
+                    credentials: 'same-origin',
+                });
+                const result = await response.json().catch(function () {
+                    return {};
+                });
+
+                if (!response.ok || result.success !== true) {
+                    throw new Error(result.message || 'The ONT could not be deleted.');
+                }
+
+                removeOntTableRow(row);
+                pendingOntDeleteForm = null;
+                ontDeleteModal.hide();
+                showOntActionMessage(true, result.message || 'ONT deleted successfully.');
+            } catch (error) {
+                showOntActionMessage(false, error.message || 'The ONT could not be deleted.');
+                restoreDeleteButton();
+            } finally {
+                ontDeleteInProgress = false;
+                restoreConfirmButton();
+                cancelButton.disabled = false;
+                closeButton.disabled = false;
+            }
+        });
+        document.getElementById('cancel-ont-delete').addEventListener('click', function () {
+            pendingOntDeleteForm = null;
+            ontDeleteModal.hide();
+        });
+        deleteModalElement.addEventListener('hidden.bs.modal', function () {
+            if (!ontDeleteInProgress) {
+                pendingOntDeleteForm = null;
+            }
+        });
+    }
+});
+
+document.addEventListener('submit', async function (event) {
+    const deleteForm = event.target.closest('.ont-delete-form');
+    if (deleteForm) {
+        event.preventDefault();
+        if (!ontDeleteModal) {
+            showOntActionMessage(false, 'The ONT deletion confirmation dialog is unavailable.');
+            return;
+        }
+
+        pendingOntDeleteForm = deleteForm;
+        ontDeleteModal.show();
+        return;
+    }
+
+    const editForm = event.target.closest('.ont-edit-form');
+    if (editForm) {
+        event.preventDefault();
+        const saveButton = editForm.querySelector('button[type="submit"]');
+        saveButton.disabled = true;
+        saveButton.classList.add('is-loading');
+
+        try {
+            const response = await fetch(editForm.action, {
+                method: 'POST',
+                headers: {
+                    'Accept': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                },
+                body: new FormData(editForm),
+                credentials: 'same-origin',
+            });
+            const result = await response.json().catch(function () {
+                return {};
+            });
+
+            if (!response.ok || result.success !== true || typeof result.description !== 'string') {
+                throw new Error(result.message || 'The ONT description could not be updated.');
+            }
+
+            const row = editForm.closest('tr');
+            row.querySelector('[data-ont-description]').textContent = result.description;
+            editForm.querySelector('[name="description"]').value = result.description;
+            editForm.closest('details').open = false;
+
+            if (window.jQuery && jQuery.fn.DataTable && jQuery.fn.DataTable.isDataTable('#huawei-onts-table')) {
+                jQuery('#huawei-onts-table').DataTable().row(row).invalidate('dom').draw(false);
+            }
+
+            showOntActionMessage(true, result.message || 'ONT description updated successfully.');
+        } catch (error) {
+            showOntActionMessage(false, error.message || 'The ONT description could not be updated.');
+        } finally {
+            saveButton.disabled = false;
+            saveButton.classList.remove('is-loading');
+        }
+
+        return;
+    }
+
+    const addForm = event.target.closest('.ont-add-form');
+    if (addForm) {
+        event.preventDefault();
+        const addButton = addForm.querySelector('button[type="submit"]');
+        const originalContent = addButton.innerHTML;
+        addButton.disabled = true;
+        addButton.innerHTML = '<span class="spinner-border spinner-border-sm" aria-hidden="true"></span>';
+
+        try {
+            const response = await fetch(addForm.action, {
+                method: 'POST',
+                headers: {
+                    'Accept': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                },
+                body: new FormData(addForm),
+                credentials: 'same-origin',
+            });
+            const result = await response.json().catch(function () {
+                return {};
+            });
+
+            if (!response.ok || result.success !== true || typeof result.row_html !== 'string') {
+                throw new Error(result.message || 'The ONT could not be added.');
+            }
+
+            const template = document.createElement('template');
+            template.innerHTML = result.row_html.trim();
+            const newRow = template.content.firstElementChild;
+            const tableBody = document.querySelector('#huawei-onts-table tbody');
+            if (!newRow || newRow.tagName !== 'TR' || !tableBody) {
+                throw new Error('The ONT was added, but its table row could not be displayed.');
+            }
+
+            const table = window.jQuery
+                && jQuery.fn.DataTable
+                && jQuery.fn.DataTable.isDataTable('#huawei-onts-table')
+                ? jQuery('#huawei-onts-table').DataTable()
+                : null;
+            if (table) {
+                const existingRow = Array.from(table.rows().nodes().toArray()).find(function (row) {
+                    return row.dataset.ontKey === newRow.dataset.ontKey;
+                });
+                if (existingRow) {
+                    table.row(existingRow).remove();
+                }
+            } else {
+                const existingRow = Array.from(tableBody.querySelectorAll('tr[data-ont-key]')).find(function (row) {
+                    return row.dataset.ontKey === newRow.dataset.ontKey;
+                });
+                if (existingRow) {
+                    existingRow.remove();
+                }
+            }
+
+            const emptyRowCell = tableBody.querySelector('td[colspan="8"]');
+            if (emptyRowCell) {
+                emptyRowCell.closest('tr').remove();
+            }
+
+            if (table) {
+                table.row.add(newRow).draw(false);
+                document.getElementById('stored-ont-count').textContent = table.rows().count();
+            } else {
+                tableBody.appendChild(newRow);
+                document.getElementById('stored-ont-count').textContent =
+                    tableBody.querySelectorAll('tr[data-ont-key]').length;
+            }
+
+            const discoveredBody = addForm.closest('tbody');
+            addForm.closest('tr').remove();
+            const remainingDiscovered = discoveredBody.querySelectorAll('[data-discovered-ont-row]').length;
+            document.getElementById('discovered-ont-count').textContent = remainingDiscovered;
+            if (remainingDiscovered === 0) {
+                const emptyDiscoveredRow = document.createElement('tr');
+                emptyDiscoveredRow.innerHTML = '<td colspan="5" class="text-center text-muted py-4">New ONTs appear here when Huawei discovery reports them.</td>';
+                discoveredBody.appendChild(emptyDiscoveredRow);
+            }
+
+            showOntActionMessage(true, result.message || 'ONT added successfully.');
+        } catch (error) {
+            showOntActionMessage(false, error.message || 'The ONT could not be added.');
+        } finally {
+            addButton.disabled = false;
+            addButton.innerHTML = originalContent;
+        }
+
+        return;
+    }
+
+    const refreshForm = event.target.closest('.ont-refresh-form');
+    if (refreshForm) {
+        event.preventDefault();
+        const refreshButton = refreshForm.querySelector('button[type="submit"]');
+        const originalContent = refreshButton.innerHTML;
+        refreshButton.disabled = true;
+        refreshButton.innerHTML = '<span class="spinner-border spinner-border-sm" aria-hidden="true"></span>';
+
+        try {
+            const response = await fetch(refreshForm.action, {
+                method: 'POST',
+                headers: {
+                    'Accept': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                },
+                body: new FormData(refreshForm),
+                credentials: 'same-origin',
+            });
+            const result = await response.json().catch(function () {
+                return {};
+            });
+
+            if (!response.ok || result.success !== true || !result.ont) {
+                throw new Error(result.message || 'ONT telemetry could not be refreshed.');
+            }
+
+            showOntActionMessage(true, result.message || 'ONT telemetry refreshed successfully.');
+            const row = refreshForm.closest('tr');
+            const statusCell = row.querySelector('[data-ont-status]');
+            const statusBadge = statusCell.querySelector('.badge');
+            const statusClass = {
+                Online: 'success',
+                Offline: 'secondary',
+                Unknown: 'warning',
+            }[result.ont.status] || 'warning';
+            statusBadge.className = 'badge bg-label-' + statusClass;
+            statusBadge.textContent = result.ont.status;
+            const rxPowerCell = row.querySelector('[data-ont-rx-power]');
+            const rxPower = result.ont.rx_power || '';
+            const rxPowerMatch = rxPower.match(/^\s*([-+]?\d+(?:\.\d+)?)\s*dBm\s*$/i);
+            rxPowerCell.textContent = rxPower || '—';
+            rxPowerCell.setAttribute('data-order', rxPowerMatch ? rxPowerMatch[1] : '');
+            rxPowerCell.classList.remove('text-danger', 'text-success');
+            if (rxPowerMatch) {
+                rxPowerCell.classList.add(Number(rxPowerMatch[1]) <= -26 ? 'text-danger' : 'text-success');
+            }
+            row.querySelector('[data-ont-last-activity]').textContent = result.ont.last_activity || '—';
+            const lastDownCause = result.ont.last_down_cause;
+            const numericCause = lastDownCause === null || lastDownCause === ''
+                ? null
+                : Number(lastDownCause);
+            let lastDownCauseText = '—';
+            if (numericCause !== null && Number.isFinite(numericCause)) {
+                if ([1, 2, 3, 4].includes(numericCause)) {
+                    lastDownCauseText = 'Fiber fault (' + numericCause + ')';
+                } else if (numericCause === 13) {
+                    lastDownCauseText = 'Dying Gasp (13)';
+                } else if (numericCause === 8) {
+                    lastDownCauseText = 'Suspended (8)';
+                } else {
+                    lastDownCauseText = String(numericCause);
+                }
+            }
+            row.querySelector('[data-ont-last-down-cause]').textContent = lastDownCauseText;
+
+            if (window.jQuery && jQuery.fn.DataTable && jQuery.fn.DataTable.isDataTable('#huawei-onts-table')) {
+                jQuery('#huawei-onts-table').DataTable().row(row).invalidate('dom').draw(false);
+            }
+
+            refreshButton.innerHTML = '<i class="bx bx-check"></i>';
+            refreshButton.title = result.message;
+            window.setTimeout(function () {
+                refreshButton.disabled = false;
+                refreshButton.innerHTML = originalContent;
+                refreshButton.title = 'Refresh ONT status, RX power, last activity, and last down cause';
+            }, 1200);
+        } catch (error) {
+            showOntActionMessage(false, error.message || 'ONT telemetry could not be refreshed.');
+            refreshButton.disabled = false;
+            refreshButton.innerHTML = originalContent;
+        }
+
+        return;
+    }
+
+    const form = event.target.closest('.ont-reboot-form');
+    if (!form) {
+        return;
+    }
+
+    event.preventDefault();
+    if (!window.confirm('Reboot this ONT? Its connected users will lose service briefly.')) {
+        return;
+    }
+
+    const button = form.querySelector('button[type="submit"]');
+    const originalContent = button.innerHTML;
+    button.disabled = true;
+    button.innerHTML = '<span class="spinner-border spinner-border-sm" aria-hidden="true"></span>';
+
+    try {
+        const response = await fetch(form.action, {
+            method: 'POST',
+            headers: {
+                'Accept': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+            },
+            body: new FormData(form),
+            credentials: 'same-origin',
+        });
+        const result = await response.json().catch(function () {
+            return {};
+        });
+
+        if (!response.ok || result.success !== true) {
+            throw new Error(result.message || 'The ONT reboot request failed.');
+        }
+
+        showOntActionMessage(true, result.message || 'The ONT reboot request was accepted.');
+    } catch (error) {
+        showOntActionMessage(false, error.message || 'The ONT reboot request failed.');
+    } finally {
+        button.disabled = false;
+        button.innerHTML = originalContent;
     }
 });
 </script>

@@ -165,6 +165,8 @@ Route::middleware('auth')->group(function () {
     Route::get('rebootont', [FetchSNMP::class, 'rebootont'])->name('reboot.ont');
 
     Route::get('huwaiedashboard', [HuwaieSnmpController::class, 'index'])->name('huwaie.dashboard');
+    Route::get('huwaiedashboard/kpis', [HuwaieSnmpController::class, 'refreshDashboardKpis'])
+        ->name('huwaie.dashboard.kpis');
     Route::get('huwaiedashboard/add-ont', [HuwaieSnmpController::class, 'addOnt'])->name('huwaie.onts.create');
     Route::post('huwaiedashboard/configuration/save', [HuwaieSnmpController::class, 'saveOltConfiguration'])
         ->middleware('role:admin|super-admin')
@@ -175,8 +177,14 @@ Route::middleware('auth')->group(function () {
     Route::post('huwaiedashboard/onts/rx-power', [HuwaieSnmpController::class, 'refreshOntRxPower'])
         ->middleware('role:admin|super-admin')
         ->name('huwaie.onts.refresh-rx-power');
+    Route::post('huwaiedashboard/onts/reboot', [HuwaieSnmpController::class, 'rebootOnt'])
+        ->middleware('role:admin|super-admin')
+        ->name('huwaie.onts.reboot');
     Route::get('huwaiedashboard/service-ports/list', [HuwaieSnmpController::class, 'servicePorts'])
         ->name('huwaie.service-ports.list');
+    Route::post('huwaiedashboard/service-ports/refresh', [HuwaieSnmpController::class, 'refreshServicePorts'])
+        ->middleware('role:admin|super-admin')
+        ->name('huwaie.service-ports.refresh');
     Route::post('huwaiedashboard/service-ports/status', [HuwaieSnmpController::class, 'updateServicePortStatus'])
         ->middleware('role:admin|super-admin')
         ->name('huwaie.service-ports.status');
@@ -185,7 +193,7 @@ Route::middleware('auth')->group(function () {
         ->middleware('role:admin|super-admin')
         ->name('huwaie.onts.store');
     Route::put('huwaiedashboard/onts', [HuwaieSnmpController::class, 'updateOnt'])
-        ->middleware('role:admin|super-admin')
+        ->middleware(['role:admin|super-admin', 'permission:edit-huwaie-description'])
         ->name('huwaie.onts.update');
     Route::delete('huwaiedashboard/onts', [HuwaieSnmpController::class, 'destroyOnt'])
         ->middleware('role:admin|super-admin')

@@ -116,7 +116,7 @@ class HuaweiOltProvisioningServiceTest extends TestCase
         $service = new HuaweiOltProvisioningService($cli, $snmp);
 
         $this->assertSame(
-            ['ont_id' => 3, 'pon' => '0/2/0'],
+            ['ont_id' => 3, 'pon' => '0/2/0', 'pon_index' => '4194320384'],
             $service->createOnt('HWTC12345678', 'onu_vlan_8', 'Test ONT'),
         );
     }

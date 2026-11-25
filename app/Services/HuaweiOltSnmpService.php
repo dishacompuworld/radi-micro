@@ -29,6 +29,12 @@ class HuaweiOltSnmpService
 
     private const GPON_ONT_STATUS_OID = '.1.3.6.1.4.1.2011.6.128.1.1.2.46.1.15';
 
+    private const GPON_ONT_LAST_DOWN_CAUSE_OID = '.1.3.6.1.4.1.2011.6.128.1.1.2.46.1.24';
+
+    private const GPON_ONT_RESET_OID = '.1.3.6.1.4.1.2011.6.128.1.1.2.46.1.2';
+
+    private const EPON_ONT_RESET_OID = '.1.3.6.1.4.1.2011.6.128.1.1.2.57.1.2';
+
     private const SERVICE_FLOW_GPON_TYPE = 4;
 
     private const SERVICE_FLOW_ADMIN_STATUS_ENABLED = 1;
@@ -74,12 +80,20 @@ class HuaweiOltSnmpService
             $timeout,
             $retries,
         );
-
         $statuses = $this->walk($target, $community, $oids['status'], $timeout, $retries);
         $descriptions = $this->walkOptional($target, $community, $oids['description'], $timeout, $retries);
         $serials = $this->walkOptional($target, $community, $oids['serial'], $timeout, $retries);
         $lastUpTimes = $this->walkOptional($target, $community, $oids['last_up'], $timeout, $retries);
         $rxPowers = $this->walkOptional($target, $community, $oids['rx_power'], $timeout, $retries);
+        $lastDownCauses = $technology === 'GPON'
+            ? $this->walkOptional(
+                $target,
+                $community,
+                self::GPON_ONT_LAST_DOWN_CAUSE_OID,
+                $timeout,
+                $retries,
+            )
+            : [];
 
         $onts = [];
         $activePonPorts = [];
@@ -123,6 +137,13 @@ class HuaweiOltSnmpService
                 'rx_power' => $this->formatRxPower(
                     $this->tableValue($rxPowers, $oids['rx_power'], $suffix)
                 ),
+                'last_down_cause' => $technology === 'GPON'
+                    ? $this->integerValue($this->tableValue(
+                        $lastDownCauses,
+                        self::GPON_ONT_LAST_DOWN_CAUSE_OID,
+                        $suffix,
+                    ))
+                    : null,
             ];
         }
 
@@ -141,6 +162,8 @@ class HuaweiOltSnmpService
             'connectedOntCount' => $onlineCount,
             'activePortCount' => count($activePonPorts),
             'onts' => $onts,
+            'rxPowerAvailable' => $rxPowers !== [],
+            'lastDownCauseAvailable' => $technology === 'GPON' && $lastDownCauses !== [],
             'polledAt' => now(),
         ];
     }
@@ -205,7 +228,7 @@ class HuaweiOltSnmpService
         return $discovered;
     }
 
-    public function ontRxPower(string $ponIndex, int $ontId): ?string
+    public function ontTelemetry(string $ponIndex, int $ontId): array
     {
         if (
             ! array_key_exists($ponIndex, (array) config('huawei_olt.pon_ports', []))
@@ -222,15 +245,48 @@ class HuaweiOltSnmpService
             default => throw new RuntimeException('HUAWEI_OLT_ACCESS_TECHNOLOGY must be GPON or EPON.'),
         };
         [$target, $community, $timeout, $retries] = $this->snmpConnection();
-        $value = $this->get(
+        $instance = $ponIndex.'.'.$ontId;
+        $statusCode = $this->integerValue($this->get(
             $target,
             $community,
-            rtrim($oids['rx_power'], '.').'.'.$ponIndex.'.'.$ontId,
+            rtrim($oids['status'], '.').'.'.$instance,
+            $timeout,
+            $retries,
+        ));
+        $rxPower = $this->getOptional(
+            $target,
+            $community,
+            rtrim($oids['rx_power'], '.').'.'.$instance,
             $timeout,
             $retries,
         );
+        $lastUpTime = $this->getOptional(
+            $target,
+            $community,
+            rtrim($oids['last_up'], '.').'.'.$instance,
+            $timeout,
+            $retries,
+        );
+        $lastDownCause = $technology === 'GPON'
+            ? $this->getOptional(
+                $target,
+                $community,
+                rtrim(self::GPON_ONT_LAST_DOWN_CAUSE_OID, '.').'.'.$instance,
+                $timeout,
+                $retries,
+            )
+            : '';
 
-        return $this->formatRxPower($value);
+        return [
+            'status' => match ($statusCode) {
+                1 => 'Online',
+                2 => 'Offline',
+                default => 'Unknown',
+            },
+            'rx_power' => $this->formatRxPower($rxPower),
+            'last_activity' => $this->formatDateAndTime($lastUpTime),
+            'last_down_cause' => $this->integerValue($lastDownCause),
+        ];
     }
 
     public function nextAvailableOntId(string $ponIndex): int
@@ -483,6 +539,7 @@ class HuaweiOltSnmpService
                     self::SERVICE_FLOW_ADMIN_STATUS_DISABLED => 'Not in service',
                     default => "Status {$adminStatus}",
                 },
+                'admin_status_code' => $adminStatus,
                 'oper_status' => match ($operStatus) {
                     1 => 'Up',
                     2 => 'Down',
@@ -595,6 +652,39 @@ class HuaweiOltSnmpService
                 "ONT {$ontId} was removed from its Huawei row, but it is still registered on the OLT. Inspect the OLT before retrying."
             );
         }
+    }
+
+    public function rebootOnt(string $ponIndex, int $ontId): void
+    {
+        $this->validateOntLocation($ponIndex, $ontId);
+
+        $technology = strtoupper((string) config('huawei_olt.access_technology', 'GPON'));
+        [$resetOid, $statusOid] = match ($technology) {
+            'GPON' => [self::GPON_ONT_RESET_OID, self::GPON['status']],
+            'EPON' => [self::EPON_ONT_RESET_OID, self::EPON['status']],
+            default => throw new RuntimeException('HUAWEI_OLT_ACCESS_TECHNOLOGY must be GPON or EPON.'),
+        };
+
+        [$target, $readCommunity, $timeout, $retries] = $this->snmpConnection();
+        $instance = $ponIndex.'.'.$ontId;
+        $status = $this->integerValue(
+            $this->get($target, $readCommunity, rtrim($statusOid, '.').'.'.$instance, $timeout, $retries),
+        );
+
+        if (! in_array($status, [1, 2], true)) {
+            throw new RuntimeException('The selected ONT was not found on the Huawei OLT.');
+        }
+
+        [$target, $writeCommunity, $timeout, $retries] = $this->snmpWriteConnection();
+        $this->set(
+            $target,
+            $writeCommunity,
+            [rtrim($resetOid, '.').'.'.$instance],
+            ['i'],
+            [1],
+            $timeout,
+            $retries,
+        );
     }
 
     private function validateOntLocation(string $ponIndex, int $ontId): void
