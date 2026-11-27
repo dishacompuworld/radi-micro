@@ -167,6 +167,10 @@ Route::middleware('auth')->group(function () {
     Route::get('huwaiedashboard', [HuwaieSnmpController::class, 'index'])->name('huwaie.dashboard');
     Route::get('huwaiedashboard/kpis', [HuwaieSnmpController::class, 'refreshDashboardKpis'])
         ->name('huwaie.dashboard.kpis');
+    Route::get('huwaiedashboard/discovered-onts', [HuwaieSnmpController::class, 'refreshDashboardDiscovery'])
+        ->name('huwaie.dashboard.discovery');
+    Route::get('huwaiedashboard/service-port-kpis', [HuwaieSnmpController::class, 'refreshDashboardServicePortKpis'])
+        ->name('huwaie.dashboard.service-port-kpis');
     Route::get('huwaiedashboard/add-ont', [HuwaieSnmpController::class, 'addOnt'])->name('huwaie.onts.create');
     Route::post('huwaiedashboard/configuration/save', [HuwaieSnmpController::class, 'saveOltConfiguration'])
         ->middleware('role:admin|super-admin')

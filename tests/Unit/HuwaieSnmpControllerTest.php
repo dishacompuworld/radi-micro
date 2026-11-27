@@ -33,11 +33,12 @@ class HuwaieSnmpControllerTest extends TestCase
         app(HuwaieSnmpController::class)->saveOltConfiguration($snmp);
     }
 
-    public function test_it_keeps_dashboard_available_when_ont_discovery_fails(): void
+    public function test_it_loads_only_system_information_before_rendering_dashboard(): void
     {
         $snmp = $this->createMock(HuaweiOltSnmpService::class);
+        $snmp->expects($this->never())->method('dashboard');
         $snmp->expects($this->once())
-            ->method('dashboard')
+            ->method('systemInformation')
             ->willReturn([
                 'olt' => [
                     'name' => 'Huawei MA5800 X2',
@@ -46,25 +47,84 @@ class HuwaieSnmpControllerTest extends TestCase
                     'uptime' => '1 day',
                     'temperature' => '47 °C',
                 ],
-                'connectedOntCount' => 1,
-                'activePortCount' => 1,
-                'onts' => [],
                 'polledAt' => now(),
             ]);
-        $snmp->expects($this->once())
-            ->method('discoveredOnts')
-            ->willThrowException(new RuntimeException('SNMP walk failed.'));
+        $snmp->expects($this->never())->method('ontDashboardData');
+        $snmp->expects($this->never())->method('discoveredOnts');
+        $snmp->expects($this->never())->method('servicePorts');
 
         $view = app(HuwaieSnmpController::class)->index($snmp);
         $data = $view->getData();
 
-        $this->assertSame([], $data['discoveredOnts']);
+        $this->assertSame('Huawei MA5800 X2', $data['olt']['name']);
         $this->assertNull($data['snmpError']);
         $this->assertSame('47 °C', $data['olt']['temperature']);
-        $this->assertNotContains(
-            'Unregistered ONTs could not be retrieved from the Huawei OLT.',
-            $data['ontKpis']['errors'],
-        );
+        $this->assertNull($data['ontKpis']['online']);
+    }
+
+    public function test_it_returns_ont_kpis_without_polling_other_dashboard_tables(): void
+    {
+        $ont = [
+            'id' => '3',
+            'pon_index' => '4194320384',
+            'pon' => '0/2/0',
+            'status' => 'Online',
+            'rx_power' => '-20.00 dBm',
+            'last_down_cause' => null,
+        ];
+        $snmp = $this->createMock(HuaweiOltSnmpService::class);
+        $snmp->expects($this->once())
+            ->method('ontDashboardData')
+            ->willReturn([
+                'onts' => [$ont],
+                'connectedOntCount' => 1,
+                'activePortCount' => 1,
+                'activePonIndexes' => ['4194320384'],
+                'rxPowerAvailable' => true,
+                'lastDownCauseAvailable' => true,
+            ]);
+        $snmp->expects($this->never())->method('dashboard');
+        $snmp->expects($this->never())->method('discoveredOnts');
+        $snmp->expects($this->never())->method('servicePorts');
+
+        $response = app(HuwaieSnmpController::class)->refreshDashboardKpis($snmp);
+        $data = $response->getData(true);
+
+        $this->assertSame(1, $data['kpis']['online']);
+        $this->assertSame(1, $data['activePortCount']);
+        $this->assertSame([], $data['errors']);
+    }
+
+    public function test_it_loads_discovered_onts_as_a_separate_dashboard_request(): void
+    {
+        $snmp = $this->createMock(HuaweiOltSnmpService::class);
+        $snmp->expects($this->once())
+            ->method('discoveredOnts')
+            ->with([])
+            ->willReturn([['serial' => 'HWTC12345678']]);
+
+        $response = app(HuwaieSnmpController::class)->refreshDashboardDiscovery($snmp);
+
+        $this->assertSame(['success' => true, 'count' => 1], $response->getData(true));
+    }
+
+    public function test_it_loads_disabled_service_ports_as_a_separate_dashboard_request(): void
+    {
+        $snmp = $this->createMock(HuaweiOltSnmpService::class);
+        $snmp->expects($this->once())
+            ->method('servicePorts')
+            ->willReturn([
+                ['pon_index' => '4194320384', 'ont_id' => 3, 'admin_status_code' => 2],
+                ['pon_index' => '4194320384', 'ont_id' => 3, 'admin_status_code' => 2],
+                ['pon_index' => '4194320384', 'ont_id' => 4, 'admin_status_code' => 1],
+            ]);
+
+        $response = app(HuwaieSnmpController::class)->refreshDashboardServicePortKpis($snmp);
+
+        $this->assertSame([
+            'success' => true,
+            'disabledOnts' => ['4194320384|3'],
+        ], $response->getData(true));
     }
 
     public function test_critical_signal_list_refreshes_and_saves_live_optical_power(): void

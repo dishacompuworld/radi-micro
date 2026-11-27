@@ -96,6 +96,93 @@ class HuaweiOltSnmpService
             )
             : [];
 
+        return array_merge(
+            $this->formatSystemInformation($systemName, $systemDescription, $systemUptime, $slotTemperatures),
+            $this->formatOntDashboardData($statuses, $descriptions, $serials, $lastUpTimes, $rxPowers, $lastDownCauses, $oids, $technology),
+        );
+    }
+
+    public function systemInformation(): array
+    {
+        [$target, $community, $timeout, $retries] = $this->snmpConnection();
+
+        $systemDescription = $this->get($target, $community, self::SYSTEM_DESCRIPTION_OID, $timeout, $retries);
+        $systemName = $this->getOptional($target, $community, self::SYSTEM_NAME_OID, $timeout, $retries);
+        $systemUptime = $this->getOptional($target, $community, self::SYSTEM_UPTIME_OID, $timeout, $retries);
+        $slotTemperatures = $this->walkOptional(
+            $target,
+            $community,
+            self::SLOT_TEMPERATURE_OID,
+            $timeout,
+            $retries,
+        );
+
+        return $this->formatSystemInformation($systemName, $systemDescription, $systemUptime, $slotTemperatures);
+    }
+
+    public function ontDashboardData(): array
+    {
+        [$target, $community, $timeout, $retries] = $this->snmpConnection();
+
+        $technology = strtoupper((string) config('huawei_olt.access_technology', 'GPON'));
+        $oids = match ($technology) {
+            'GPON' => self::GPON,
+            'EPON' => self::EPON,
+            default => throw new RuntimeException('HUAWEI_OLT_ACCESS_TECHNOLOGY must be GPON or EPON.'),
+        };
+
+        $statuses = $this->walk($target, $community, $oids['status'], $timeout, $retries);
+        $rxPowers = $this->walkOptional($target, $community, $oids['rx_power'], $timeout, $retries);
+        $lastDownCauses = $technology === 'GPON'
+            ? $this->walkOptional(
+                $target,
+                $community,
+                self::GPON_ONT_LAST_DOWN_CAUSE_OID,
+                $timeout,
+                $retries,
+            )
+            : [];
+
+        return $this->formatOntDashboardData(
+            $statuses,
+            [],
+            [],
+            [],
+            $rxPowers,
+            $lastDownCauses,
+            $oids,
+            $technology,
+        );
+    }
+
+    private function formatSystemInformation(
+        string $systemName,
+        string $systemDescription,
+        string $systemUptime,
+        array $slotTemperatures,
+    ): array {
+        return [
+            'olt' => [
+                'name' => $systemName !== '' ? $systemName : 'Huawei MA5800 X2',
+                'description' => $systemDescription,
+                'status' => 'Online',
+                'uptime' => $this->formatUptime($systemUptime),
+                'temperature' => $this->formatTemperature($slotTemperatures),
+            ],
+            'polledAt' => now(),
+        ];
+    }
+
+    private function formatOntDashboardData(
+        array $statuses,
+        array $descriptions,
+        array $serials,
+        array $lastUpTimes,
+        array $rxPowers,
+        array $lastDownCauses,
+        array $oids,
+        string $technology,
+    ): array {
         $onts = [];
         $activePonIndexes = $this->activePonIndexesFromStatuses($statuses, $oids['status']);
 
@@ -149,20 +236,12 @@ class HuaweiOltSnmpService
         $onlineCount = count(array_filter($onts, static fn (array $ont): bool => $ont['status'] === 'Online'));
 
         return [
-            'olt' => [
-                'name' => $systemName !== '' ? $systemName : 'Huawei MA5800 X2',
-                'description' => $systemDescription,
-                'status' => 'Online',
-                'uptime' => $this->formatUptime($systemUptime),
-                'temperature' => $this->formatTemperature($slotTemperatures),
-            ],
             'connectedOntCount' => $onlineCount,
             'activePortCount' => count($activePonIndexes),
             'activePonIndexes' => $activePonIndexes,
             'onts' => $onts,
             'rxPowerAvailable' => $rxPowers !== [],
             'lastDownCauseAvailable' => $technology === 'GPON' && $lastDownCauses !== [],
-            'polledAt' => now(),
         ];
     }
 
@@ -218,7 +297,15 @@ class HuaweiOltSnmpService
         }
 
         [$target, $community, $timeout, $retries] = $this->snmpConnection();
-        $rows = $this->walk($target, $community, self::DISCOVERED_ONT_SERIAL_OID, $timeout, $retries);
+        try {
+            $rows = $this->walk($target, $community, self::DISCOVERED_ONT_SERIAL_OID, $timeout, $retries);
+        } catch (RuntimeException $exception) {
+            if (preg_match('/No Such Instance currently exists at this OID/i', $exception->getMessage()) === 1) {
+                return [];
+            }
+
+            throw $exception;
+        }
         $discovered = [];
 
         foreach ($rows as $oid => $value) {

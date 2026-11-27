@@ -34,6 +34,51 @@ class HuaweiOltSnmpServiceTest extends TestCase
         );
     }
 
+    public function test_it_reads_only_system_information_for_the_initial_dashboard_load(): void
+    {
+        $service = new FakeHuaweiOltSnmpService([
+            '1.3.6.1.4.1.2011.6.3.3.2.1.13.0.1' => '47',
+            '1.3.6.1.4.1.2011.6.3.3.2.1.13.0.2' => '52.5',
+        ]);
+        $service->getResponses = ['OLT description', 'Test OLT', '100'];
+
+        $result = $service->systemInformation();
+
+        $this->assertSame('Test OLT', $result['olt']['name']);
+        $this->assertSame('OLT description', $result['olt']['description']);
+        $this->assertSame('52.5 °C', $result['olt']['temperature']);
+        $this->assertCount(3, $service->getCalls);
+        $this->assertSame(
+            ['.1.3.6.1.4.1.2011.6.3.3.2.1.13'],
+            array_column($service->walkCalls, 'oid'),
+        );
+    }
+
+    public function test_it_fetches_only_ont_metrics_used_by_the_dashboard_ajax_stage(): void
+    {
+        config([
+            'huawei_olt.access_technology' => 'GPON',
+            'huawei_olt.pon_ports' => ['4194320384' => '0/2/0'],
+        ]);
+        $service = new FakeHuaweiOltSnmpService([
+            '1.3.6.1.4.1.2011.6.128.1.1.2.46.1.15.4194320384.3' => '1',
+            '1.3.6.1.4.1.2011.6.128.1.1.2.51.1.4.4194320384.3' => '-2100',
+            '1.3.6.1.4.1.2011.6.128.1.1.2.46.1.24.4194320384.3' => '0',
+        ]);
+
+        $result = $service->ontDashboardData();
+
+        $this->assertSame(1, $result['connectedOntCount']);
+        $this->assertTrue($result['rxPowerAvailable']);
+        $this->assertTrue($result['lastDownCauseAvailable']);
+        $this->assertSame([], $service->getCalls);
+        $this->assertSame([
+            '.1.3.6.1.4.1.2011.6.128.1.1.2.46.1.15',
+            '.1.3.6.1.4.1.2011.6.128.1.1.2.51.1.4',
+            '.1.3.6.1.4.1.2011.6.128.1.1.2.46.1.24',
+        ], array_column($service->walkCalls, 'oid'));
+    }
+
     public function test_it_includes_gpon_last_down_causes_in_the_dashboard_snapshot(): void
     {
         config([
@@ -196,6 +241,29 @@ class HuaweiOltSnmpServiceTest extends TestCase
             'pon_index' => '4194320896',
             'pon' => '0/2/2',
         ]], $service->discoveredOnts());
+    }
+
+    public function test_it_treats_an_empty_discovery_table_as_no_onts_to_register(): void
+    {
+        config(['huawei_olt.access_technology' => 'GPON']);
+        $service = new FakeHuaweiOltSnmpService([]);
+        $service->walkException = new RuntimeException(
+            'SNMP WALK failed for .1.3.6.1.4.1.2011.6.128.1.1.2.48.1.2: '
+                ."snmp2_real_walk(): Error in packet: No Such Instance currently exists at this OID"
+        );
+
+        $this->assertSame([], $service->discoveredOnts());
+    }
+
+    public function test_it_does_not_hide_unrelated_ont_discovery_errors(): void
+    {
+        config(['huawei_olt.access_technology' => 'GPON']);
+        $service = new FakeHuaweiOltSnmpService([]);
+        $service->walkException = new RuntimeException('SNMP WALK timed out.');
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('SNMP WALK timed out.');
+        $service->discoveredOnts();
     }
 
     public function test_it_updates_and_verifies_the_gpon_ont_description_over_snmp(): void
@@ -493,6 +561,8 @@ class FakeHuaweiOltSnmpService extends HuaweiOltSnmpService
 
     public string $getResponse = '';
 
+    public ?RuntimeException $walkException = null;
+
     public function __construct(array $rows)
     {
         $this->rows = $rows;
@@ -527,6 +597,10 @@ class FakeHuaweiOltSnmpService extends HuaweiOltSnmpService
     protected function walk(string $target, string $community, string $oid, int $timeout, int $retries): array
     {
         $this->walkCalls[] = compact('target', 'community', 'oid', 'timeout', 'retries');
+
+        if ($this->walkException !== null) {
+            throw $this->walkException;
+        }
 
         return $this->rows;
     }

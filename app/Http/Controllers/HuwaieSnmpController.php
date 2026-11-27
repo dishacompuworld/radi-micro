@@ -19,13 +19,13 @@ class HuwaieSnmpController extends Controller
 {
     public function index(HuaweiOltSnmpService $snmp): View
     {
-        return view('olt.dashboard', $this->dashboardData($snmp, true));
+        return view('olt.dashboard', $this->dashboardPageData($snmp));
     }
 
     public function refreshDashboardKpis(HuaweiOltSnmpService $snmp): JsonResponse
     {
         try {
-            $dashboard = $snmp->dashboard();
+            $dashboard = $snmp->ontDashboardData();
         } catch (RuntimeException $exception) {
             Log::warning('Huawei OLT dashboard KPI refresh failed.', [
                 'error' => $exception->getMessage(),
@@ -37,39 +37,87 @@ class HuwaieSnmpController extends Controller
             ], 503);
         }
 
-        $onts = $dashboard['onts'] ?? [];
         $summary = $this->summarizeLiveOntKpis($dashboard);
-
         $errors = [];
-        $unregistered = null;
+        if (! ($dashboard['rxPowerAvailable'] ?? false)) {
+            $errors[] = 'Huawei ONT optical-power data could not be read.';
+        }
+        if (! ($dashboard['lastDownCauseAvailable'] ?? false)) {
+            $errors[] = 'Huawei outage-cause data could not be read.';
+        }
+        $causeEightOnts = array_map(
+            static fn (array $ont): string => ($ont['pon_index'] ?? '').'|'.($ont['id'] ?? ''),
+            array_filter(
+                $dashboard['onts'] ?? [],
+                static fn (array $ont): bool => ($ont['status'] ?? null) === 'Offline'
+                    && ($ont['last_down_cause'] ?? null) === 8,
+            ),
+        );
+
+        return response()->json([
+            'success' => true,
+            'kpis' => $summary,
+            'causeEightOnts' => array_values($causeEightOnts),
+            'lastDownCauseAvailable' => $dashboard['lastDownCauseAvailable'] ?? false,
+            'activePortCount' => $dashboard['activePortCount'],
+            'portInsights' => $this->dashboardPortInsights($dashboard),
+            'polledAt' => now()->format('d M Y, H:i:s'),
+            'errors' => $errors,
+        ]);
+    }
+
+    public function refreshDashboardDiscovery(HuaweiOltSnmpService $snmp): JsonResponse
+    {
         try {
-            $unregistered = count($snmp->discoveredOnts($onts));
+            $registeredOnts = HuaweiOnt::query()
+                ->get(['pon_index', 'serial'])
+                ->map(static fn (HuaweiOnt $ont): array => [
+                    'pon_index' => (string) $ont->pon_index,
+                    'serial' => (string) $ont->serial,
+                ])
+                ->all();
+            $discoveredOnts = $snmp->discoveredOnts($registeredOnts);
         } catch (RuntimeException $exception) {
             Log::warning('Huawei OLT unregistered ONT KPI refresh failed.', [
                 'error' => $exception->getMessage(),
             ]);
-        }
 
-        $polledAt = $dashboard['polledAt'] ?? null;
+            return response()->json([
+                'success' => false,
+                'message' => 'Unregistered ONTs could not be retrieved: '.$exception->getMessage(),
+            ], 503);
+        }
 
         return response()->json([
             'success' => true,
-            'kpis' => [
-                'online' => $summary['online'],
-                'total' => $summary['total'],
-                'onlinePercentage' => $summary['onlinePercentage'],
-                'fiberFaults' => $summary['fiberFaults'],
-                'powerOutages' => $summary['powerOutages'],
-                'unregistered' => $unregistered,
-            ],
-            'olt' => [
-                'uptime' => $dashboard['olt']['uptime'] ?? null,
-                'temperature' => $dashboard['olt']['temperature'] ?? null,
-            ],
-            'polledAt' => $polledAt instanceof \DateTimeInterface
-                ? $polledAt->format('d M Y, H:i:s')
-                : null,
-            'errors' => $errors,
+            'count' => count($discoveredOnts),
+        ]);
+    }
+
+    public function refreshDashboardServicePortKpis(HuaweiOltSnmpService $snmp): JsonResponse
+    {
+        try {
+            $disabledOnts = [];
+            foreach ($snmp->servicePorts() as $servicePort) {
+                if (($servicePort['admin_status_code'] ?? null) === 2) {
+                    $key = ($servicePort['pon_index'] ?? '').'|'.($servicePort['ont_id'] ?? '');
+                    $disabledOnts[$key] = true;
+                }
+            }
+        } catch (RuntimeException $exception) {
+            Log::warning('Huawei OLT suspended ONT KPI refresh failed.', [
+                'error' => $exception->getMessage(),
+            ]);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Suspended ONTs could not be retrieved: '.$exception->getMessage(),
+            ], 503);
+        }
+
+        return response()->json([
+            'success' => true,
+            'disabledOnts' => array_keys($disabledOnts),
         ]);
     }
 
@@ -637,11 +685,69 @@ class HuwaieSnmpController extends Controller
         return back()->with('status', "Service port {$validated['service_port_id']} was {$status}.");
     }
 
-    private function dashboardData(HuaweiOltSnmpService $snmp, bool $includeOntKpis = false): array
+    private function dashboardPageData(HuaweiOltSnmpService $snmp): array
+    {
+        $dashboard = [
+            'olt' => [
+                'name' => 'Huawei MA5800 X2',
+                'description' => null,
+                'status' => 'Unavailable',
+                'uptime' => null,
+                'temperature' => null,
+            ],
+            'connectedOntCount' => null,
+            'activePortCount' => null,
+            'activePonIndexes' => [],
+            'onts' => [],
+            'discoveredOnts' => [],
+            'polledAt' => null,
+        ];
+        $snmpError = null;
+
+        try {
+            $dashboard = array_merge($dashboard, $snmp->systemInformation());
+        } catch (RuntimeException $exception) {
+            Log::warning('Huawei OLT system information poll failed.', [
+                'error' => $exception->getMessage(),
+            ]);
+            $snmpError = 'SNMP data could not be retrieved: '.$exception->getMessage();
+        }
+
+        $dashboard['ontKpis'] = [
+            'online' => null,
+            'total' => null,
+            'onlinePercentage' => null,
+            'fiberFaults' => null,
+            'powerOutages' => null,
+            'suspended' => null,
+            'unregistered' => null,
+            'healthySignal' => null,
+            'warningSignal' => null,
+            'criticalSignal' => null,
+            'errors' => [],
+        ];
+        $dashboard['portInsights'] = $this->dashboardPortInsights($dashboard);
+        [$logs, $logsMessage] = $this->recentLogs();
+        $title = 'Dashboard';
+        $serviceTemplates = config('huawei_olt.service_templates', []);
+        $lineProfiles = config('huawei_olt.line_profiles', []);
+        $serviceProfiles = config('huawei_olt.service_profiles', []);
+
+        return array_merge($dashboard, compact(
+            'title',
+            'snmpError',
+            'logs',
+            'logsMessage',
+            'serviceTemplates',
+            'lineProfiles',
+            'serviceProfiles',
+        ));
+    }
+
+    private function dashboardData(HuaweiOltSnmpService $snmp): array
     {
         $title = 'Dashboard';
         $snmpError = null;
-        $discoveryFailed = false;
         $dashboard = [
             'olt' => [
                 'name' => 'Huawei MA5800 X2',
@@ -674,17 +780,7 @@ class HuwaieSnmpController extends Controller
                     'error' => $exception->getMessage(),
                 ]);
                 $dashboard['discoveredOnts'] = [];
-                $discoveryFailed = true;
             }
-        }
-
-        if ($includeOntKpis) {
-            $dashboard['ontKpis'] = $this->dashboardOntKpis(
-                $snmp,
-                $dashboard,
-                $snmpError !== null,
-                $discoveryFailed,
-            );
         }
 
         $dashboard['portInsights'] = $this->dashboardPortInsights($dashboard);
@@ -703,73 +799,6 @@ class HuwaieSnmpController extends Controller
             'lineProfiles',
             'serviceProfiles',
         ));
-    }
-
-    private function dashboardOntKpis(
-        HuaweiOltSnmpService $snmp,
-        array $dashboard,
-        bool $snmpFailed,
-        bool $discoveryFailed,
-    ): array {
-        $kpis = [
-            'online' => null,
-            'total' => null,
-            'onlinePercentage' => null,
-            'fiberFaults' => null,
-            'powerOutages' => null,
-            'suspended' => null,
-            'unregistered' => null,
-            'healthySignal' => null,
-            'warningSignal' => null,
-            'criticalSignal' => null,
-            'errors' => [],
-        ];
-
-        if ($snmpFailed) {
-            return $kpis;
-        }
-
-        $onts = $dashboard['onts'] ?? [];
-        $kpis = array_merge($kpis, $this->summarizeLiveOntKpis($dashboard));
-
-        if (! ($dashboard['rxPowerAvailable'] ?? false)) {
-            $kpis['errors'][] = 'Huawei ONT optical-power data could not be read.';
-        }
-
-        if (! ($dashboard['lastDownCauseAvailable'] ?? false)) {
-            $kpis['errors'][] = 'Huawei outage-cause data could not be read.';
-        }
-
-        if (! $discoveryFailed) {
-            $kpis['unregistered'] = count($dashboard['discoveredOnts'] ?? []);
-        }
-
-        try {
-            $disabledOnts = [];
-            foreach ($snmp->servicePorts() as $servicePort) {
-                if (($servicePort['admin_status_code'] ?? null) === 2) {
-                    $disabledOnts[($servicePort['pon_index'] ?? '').'|'.($servicePort['ont_id'] ?? '')] = true;
-                }
-            }
-
-            if ($dashboard['lastDownCauseAvailable'] ?? false) {
-                $kpis['suspended'] = count(array_filter(
-                    $onts,
-                    static fn (array $ont): bool => (
-                        ($ont['status'] ?? null) === 'Offline'
-                        && ($ont['last_down_cause'] ?? null) === 8
-                    )
-                        || isset($disabledOnts[($ont['pon_index'] ?? '').'|'.($ont['id'] ?? '')]),
-                ));
-            }
-        } catch (RuntimeException $exception) {
-            Log::warning('Huawei OLT suspended ONT KPI poll failed.', [
-                'error' => $exception->getMessage(),
-            ]);
-            $kpis['errors'][] = 'Suspended ONTs could not be fully identified from the Huawei OLT.';
-        }
-
-        return $kpis;
     }
 
     private function summarizeLiveOntKpis(array $dashboard): array
