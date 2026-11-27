@@ -55,6 +55,54 @@ class HuaweiOltSnmpServiceTest extends TestCase
         $this->assertSame('-19.90 dBm', $snapshot['onts'][0]['rx_power']);
     }
 
+    public function test_it_reports_each_pon_with_an_online_ont_as_active(): void
+    {
+        config([
+            'huawei_olt.access_technology' => 'GPON',
+            'huawei_olt.pon_ports' => [
+                '4194320384' => '0/2/0',
+                '4194320640' => '0/2/1',
+            ],
+        ]);
+        $service = new FakeHuaweiOltSnmpService([
+            '1.3.6.1.4.1.2011.6.128.1.1.2.46.1.15.4194320384.3' => '1',
+            '1.3.6.1.4.1.2011.6.128.1.1.2.46.1.15.4194320384.4' => '1',
+            '1.3.6.1.4.1.2011.6.128.1.1.2.46.1.15.4194320640.1' => '2',
+        ]);
+        $service->getResponses = ['OLT description', 'Test OLT', '100'];
+
+        $snapshot = $service->dashboard();
+
+        $this->assertSame(['4194320384'], $snapshot['activePonIndexes']);
+        $this->assertSame(1, $snapshot['activePortCount']);
+    }
+
+    public function test_it_uses_and_caches_a_single_ont_status_walk_for_active_pon_indexes(): void
+    {
+        config([
+            'huawei_olt.access_technology' => 'GPON',
+            'huawei_olt.snmp.host' => 'active-pon-test.local',
+            'huawei_olt.snmp.community' => 'active-pon-test-community',
+            'huawei_olt.pon_ports' => ['4194320384' => '0/2/0'],
+        ]);
+        $service = new FakeHuaweiOltSnmpService([
+            '1.3.6.1.4.1.2011.6.128.1.1.2.46.1.15.4194320384.3' => '1',
+            '1.3.6.1.4.1.2011.6.128.1.1.2.46.1.15.4194320384.4' => '1',
+        ]);
+
+        $firstResult = $service->activePonIndexes();
+        $service->rows = [];
+        $secondResult = $service->activePonIndexes();
+
+        $this->assertSame(['4194320384'], $firstResult);
+        $this->assertSame($firstResult, $secondResult);
+        $this->assertCount(1, $service->walkCalls);
+        $this->assertSame(
+            '.1.3.6.1.4.1.2011.6.128.1.1.2.46.1.15',
+            $service->walkCalls[0]['oid'],
+        );
+    }
+
     public function test_it_sends_the_combined_data_and_configuration_save_request(): void
     {
         $service = new FakeHuaweiOltSnmpService([]);
@@ -172,13 +220,13 @@ class HuaweiOltSnmpServiceTest extends TestCase
     public function test_it_updates_and_verifies_a_matching_service_port_description_over_snmp(): void
     {
         config(['huawei_olt.pon_ports' => ['4194320384' => '0/2/0']]);
-        $service = new FakeHuaweiOltSnmpService($this->serviceFlowRow(43));
+        $service = new FakeHuaweiOltSnmpService($this->serviceFlowRow(45));
         $service->getResponses = ['Old name', 'New name'];
 
         $service->updateServicePortDescription(44, '4194320384', 3, 'New name');
 
         $this->assertSame(
-            ['.1.3.6.1.4.1.2011.5.14.5.2.1.17.43'],
+            ['.1.3.6.1.4.1.2011.5.14.5.2.1.17.45'],
             $service->setCalls[0]['oids'],
         );
         $this->assertSame(['s'], $service->setCalls[0]['types']);
@@ -188,29 +236,29 @@ class HuaweiOltSnmpServiceTest extends TestCase
     public function test_it_reads_the_vlan_from_a_service_port_matching_the_pon_and_ont(): void
     {
         config(['huawei_olt.pon_ports' => ['4194320384' => '0/2/0']]);
-        $service = new FakeHuaweiOltSnmpService($this->serviceFlowRow(43));
+        $service = new FakeHuaweiOltSnmpService($this->serviceFlowRow(45));
 
         $this->assertSame(8, $service->servicePortVlan(44, '4194320384', 3));
         $this->assertSame([], $service->setCalls);
     }
 
-    public function test_it_maps_service_port_four_to_snmp_table_index_three(): void
+    public function test_it_maps_service_port_one_to_snmp_table_index_two(): void
     {
         config(['huawei_olt.pon_ports' => ['4194320384' => '0/2/0']]);
-        $service = new FakeHuaweiOltSnmpService($this->serviceFlowRow(3));
+        $service = new FakeHuaweiOltSnmpService($this->serviceFlowRow(2));
 
-        $this->assertSame(8, $service->servicePortVlan(4, '4194320384', 3));
+        $this->assertSame(8, $service->servicePortVlan(1, '4194320384', 3));
     }
 
     public function test_it_deletes_only_a_service_port_matching_the_confirmed_pon_and_ont(): void
     {
         config(['huawei_olt.pon_ports' => ['4194320384' => '0/2/0']]);
-        $service = new FakeHuaweiOltSnmpService($this->serviceFlowRow(43));
+        $service = new FakeHuaweiOltSnmpService($this->serviceFlowRow(45));
 
         $service->deleteServicePort(44, '4194320384', 3);
 
         $this->assertSame(
-            ['1.3.6.1.4.1.2011.5.14.5.2.1.15.43'],
+            ['1.3.6.1.4.1.2011.5.14.5.2.1.15.45'],
             $service->setCalls[0]['oids'],
         );
         $this->assertSame([6], $service->setCalls[0]['values']);
@@ -220,12 +268,12 @@ class HuaweiOltSnmpServiceTest extends TestCase
     public function test_it_uses_the_service_port_admin_status_oid_to_deactivate_and_activate(): void
     {
         config(['huawei_olt.pon_ports' => ['4194320384' => '0/2/0']]);
-        $service = new FakeHuaweiOltSnmpService($this->serviceFlowRow(43));
+        $service = new FakeHuaweiOltSnmpService($this->serviceFlowRow(45));
 
         $service->setServicePortAdminStatus(44, '4194320384', 3, false);
 
         $this->assertSame(
-            ['1.3.6.1.4.1.2011.5.14.5.2.1.13.43'],
+            ['1.3.6.1.4.1.2011.5.14.5.2.1.13.45'],
             $service->setCalls[0]['oids'],
         );
         $this->assertSame([2], $service->setCalls[0]['values']);
@@ -233,13 +281,13 @@ class HuaweiOltSnmpServiceTest extends TestCase
         $service->setServicePortAdminStatus(44, '4194320384', 3, true);
 
         $this->assertSame([1], $service->setCalls[1]['values']);
-        $this->assertSame(1, $service->rows['1.3.6.1.4.1.2011.5.14.5.2.1.13.43']);
+        $this->assertSame(1, $service->rows['1.3.6.1.4.1.2011.5.14.5.2.1.13.45']);
     }
 
     public function test_it_does_not_write_when_service_port_identity_does_not_match(): void
     {
         config(['huawei_olt.pon_ports' => ['4194320384' => '0/2/0']]);
-        $service = new FakeHuaweiOltSnmpService($this->serviceFlowRow(43));
+        $service = new FakeHuaweiOltSnmpService($this->serviceFlowRow(45));
 
         try {
             $service->deleteServicePort(44, '4194320384', 4);
@@ -262,7 +310,7 @@ class HuaweiOltSnmpServiceTest extends TestCase
         $rows['1.3.6.1.4.1.2011.5.14.5.2.1.5.1026'] = 4;
         $service = new FakeHuaweiOltSnmpService($rows);
 
-        $this->assertSame([1025, 1026], $service->servicePortsForOnt('4194320384', 3));
+        $this->assertSame([1023, 1024], $service->servicePortsForOnt('4194320384', 3));
     }
 
     public function test_it_reads_and_formats_all_service_ports_from_snmp(): void
@@ -292,7 +340,7 @@ class HuaweiOltSnmpServiceTest extends TestCase
 
         $this->assertSame([
             [
-                'id' => 14,
+                'id' => 12,
                 'pon' => '0/2/1',
                 'pon_index' => '4194320640',
                 'ont_id' => 1,
@@ -307,7 +355,7 @@ class HuaweiOltSnmpServiceTest extends TestCase
                 'status' => 'Active',
             ],
             [
-                'id' => 15,
+                'id' => 13,
                 'pon' => '0/2/2',
                 'pon_index' => '4194320896',
                 'ont_id' => 2,
@@ -435,6 +483,8 @@ class FakeHuaweiOltSnmpService extends HuaweiOltSnmpService
 {
     public array $rows;
 
+    public array $walkCalls = [];
+
     public array $setCalls = [];
 
     public array $getCalls = [];
@@ -476,6 +526,8 @@ class FakeHuaweiOltSnmpService extends HuaweiOltSnmpService
 
     protected function walk(string $target, string $community, string $oid, int $timeout, int $retries): array
     {
+        $this->walkCalls[] = compact('target', 'community', 'oid', 'timeout', 'retries');
+
         return $this->rows;
     }
 

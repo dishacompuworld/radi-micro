@@ -193,6 +193,17 @@ class HuwaieSnmpController extends Controller
             ->get();
 
         $discoveredOnts = [];
+        $activePonIndexes = null;
+        $snmpError = null;
+        try {
+            $activePonIndexes = $snmp->activePonIndexes();
+        } catch (RuntimeException $exception) {
+            Log::warning('Huawei OLT PON status could not be retrieved on the stored ONT page.', [
+                'error' => $exception->getMessage(),
+            ]);
+            $snmpError = 'PON status could not be retrieved: '.$exception->getMessage();
+        }
+
         try {
             $discoveredOnts = $snmp->discoveredOnts(
                 $storedOnts->map(static fn (HuaweiOnt $ont): array => [
@@ -208,7 +219,8 @@ class HuwaieSnmpController extends Controller
 
         return [
             'title' => 'Add ONT',
-            'snmpError' => null,
+            'snmpError' => $snmpError,
+            'activePonIndexes' => $activePonIndexes,
             'discoveredOnts' => $discoveredOnts,
             'onts' => $storedOnts->map(function (HuaweiOnt $ont): array {
                 return [
@@ -471,6 +483,17 @@ class HuwaieSnmpController extends Controller
 
     public function servicePorts(HuaweiOltSnmpService $snmp): View
     {
+        $activePonIndexes = null;
+        $snmpError = null;
+        try {
+            $activePonIndexes = $snmp->activePonIndexes();
+        } catch (RuntimeException $exception) {
+            Log::warning('Huawei OLT PON status could not be retrieved on the service-ports page.', [
+                'error' => $exception->getMessage(),
+            ]);
+            $snmpError = 'PON status could not be retrieved: '.$exception->getMessage();
+        }
+
         $servicePorts = HuaweiServicePort::query()
             ->orderBy('service_port_id')
             ->get()
@@ -494,7 +517,8 @@ class HuwaieSnmpController extends Controller
         return view('olt.serviceports', [
             'title' => 'Service-Port',
             'servicePorts' => $servicePorts,
-            'snmpError' => null,
+            'snmpError' => $snmpError,
+            'activePonIndexes' => $activePonIndexes,
             'servicePortsFetchedAt' => HuaweiServicePort::query()->max('updated_at'),
         ]);
     }
@@ -627,6 +651,7 @@ class HuwaieSnmpController extends Controller
             ],
             'connectedOntCount' => null,
             'activePortCount' => null,
+            'activePonIndexes' => null,
             'onts' => [],
             'discoveredOnts' => [],
             'polledAt' => null,

@@ -33,8 +33,25 @@
     <div id="service-port-action-feedback" class="alert d-none" role="status" aria-live="polite"></div>
 
     <div class="card">
-        <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <div class="card-header huawei-service-port-card-header">
             <h5 class="mb-0">Huawei OLT Service Ports</h5>
+            <div class="d-flex flex-wrap justify-content-center gap-1" role="group" aria-label="Filter service ports by PON">
+                @foreach(config('huawei_olt.pon_ports', []) as $ponIndex => $pon)
+                    @php
+                        $ponIsActive = is_array($activePonIndexes)
+                            && in_array((string) $ponIndex, $activePonIndexes, true);
+                        $ponStatusKnown = is_array($activePonIndexes);
+                    @endphp
+                    <button type="button"
+                            class="btn btn-sm {{ $ponIsActive ? 'btn-success' : 'btn-outline-secondary' }} huawei-pon-filter"
+                            data-pon-index="{{ $ponIndex }}" data-pon-name="{{ $pon }}"
+                            data-pon-active="{{ $ponIsActive ? 'true' : 'false' }}"
+                            @if($ponStatusKnown && !$ponIsActive) disabled @endif
+                            aria-label="Filter service ports by PON {{ $pon }}{{ $ponStatusKnown ? ($ponIsActive ? ', active with an online ONT' : ', no online ONT detected') : '' }}"
+                            aria-pressed="false"
+                            title="PON {{ $pon }}{{ $ponStatusKnown ? ($ponIsActive ? ' (active: online ONT)' : ' (no online ONT detected)') : '' }}">{{ $loop->iteration }}</button>
+                @endforeach
+            </div>
             <div class="d-flex flex-wrap align-items-center justify-content-end gap-2">
                 <span class="text-muted small">
                     <span id="service-port-count">{{ count($servicePorts) }}</span> service port(s)
@@ -73,7 +90,7 @@
                 </thead>
                 <tbody>
                     @foreach($servicePorts as $servicePort)
-                        <tr class="text-center text-nowrap">
+                        <tr class="text-center text-nowrap" data-pon-name="{{ $servicePort['pon'] }}">
                             <td>{{ $servicePort['id'] }}</td>
                             <td>{{ $servicePort['pon'] }}</td>
                             <td>{{ $servicePort['ont_id'] }}</td>
@@ -146,6 +163,19 @@
 
 @push('page-js')
 <style>
+.huawei-service-port-card-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 0.75rem;
+}
+.huawei-service-port-card-header > div:last-child {
+    justify-self: end;
+}
+.huawei-pon-filter {
+    min-width: 1.8rem;
+    padding: 0.2rem 0.35rem;
+}
 #huawei-service-ports-table_wrapper {
     padding: 0.75rem 1rem 0;
 }
@@ -194,6 +224,16 @@
     overflow: hidden;
     text-overflow: ellipsis;
 }
+@media (max-width: 991.98px) {
+    .huawei-service-port-card-header {
+        grid-template-columns: 1fr;
+        justify-items: center;
+        text-align: center;
+    }
+    .huawei-service-port-card-header > div:last-child {
+        justify-self: center;
+    }
+}
 @media (max-width: 575.98px) {
     #huawei-service-ports-table_wrapper .dt-layout-row,
     #huawei-service-ports-table_wrapper .dt-layout-row:first-child {
@@ -223,8 +263,9 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
+    let servicePortsTable = null;
     if (window.jQuery && jQuery.fn.DataTable && document.querySelector('#huawei-service-ports-table')) {
-        jQuery('#huawei-service-ports-table').DataTable({
+        servicePortsTable = jQuery('#huawei-service-ports-table').DataTable({
             pageLength: 25,
             lengthMenu: [25, 50, 100],
             scrollX: true,
@@ -246,6 +287,41 @@ document.addEventListener('DOMContentLoaded', function () {
                 emptyTable: 'No service ports were returned by the Huawei OLT.',
             },
         });
+    }
+
+    const ponFilterButtons = Array.from(document.querySelectorAll('.huawei-pon-filter'));
+    let selectedPon = null;
+    ponFilterButtons.forEach(function (button) {
+        button.addEventListener('click', function () {
+            selectedPon = selectedPon === button.dataset.ponName ? null : button.dataset.ponName;
+
+            ponFilterButtons.forEach(function (filterButton) {
+                const isSelected = filterButton.dataset.ponName === selectedPon;
+                const isActive = filterButton.dataset.ponActive === 'true';
+                filterButton.classList.toggle('btn-primary', isSelected);
+                filterButton.classList.toggle('btn-success', !isSelected && isActive);
+                filterButton.classList.toggle('btn-outline-secondary', !isSelected && !isActive);
+                filterButton.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+            });
+
+            if (servicePortsTable) {
+                const ponSearch = selectedPon === null
+                    ? ''
+                    : '^' + selectedPon.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$';
+                servicePortsTable.column(1).search(ponSearch, true, false).draw();
+                return;
+            }
+
+            document.querySelectorAll('#huawei-service-ports-table tbody tr[data-pon-name]').forEach(function (row) {
+                row.hidden = selectedPon !== null && row.dataset.ponName !== selectedPon;
+            });
+        });
+    });
+    const firstAvailablePonButton = ponFilterButtons.find(function (button) {
+        return !button.disabled;
+    });
+    if (firstAvailablePonButton) {
+        firstAvailablePonButton.click();
     }
 });
 

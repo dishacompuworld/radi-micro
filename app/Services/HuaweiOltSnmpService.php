@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use RuntimeException;
 
@@ -23,7 +24,7 @@ class HuaweiOltSnmpService
 
     private const SERVICE_FLOW_DESCRIPTION_OID = '.1.3.6.1.4.1.2011.5.14.5.2.1.17';
 
-    private const SERVICE_FLOW_INDEX_OFFSET = 1;
+    private const SERVICE_FLOW_INDEX_OFFSET = -1;
 
     private const GPON_ONT_ROW_STATUS_OID = '.1.3.6.1.4.1.2011.6.128.1.1.2.43.1.10';
 
@@ -96,7 +97,7 @@ class HuaweiOltSnmpService
             : [];
 
         $onts = [];
-        $activePonPorts = [];
+        $activePonIndexes = $this->activePonIndexesFromStatuses($statuses, $oids['status']);
 
         foreach ($statuses as $oid => $statusValue) {
             $suffix = $this->oidSuffix($oid, $oids['status']);
@@ -117,10 +118,6 @@ class HuaweiOltSnmpService
                 2 => 'Offline',
                 default => 'Unknown',
             };
-
-            if ($statusCode === 1) {
-                $activePonPorts[$ponIndex] = true;
-            }
 
             $onts[] = [
                 'id' => $ontId,
@@ -160,12 +157,37 @@ class HuaweiOltSnmpService
                 'temperature' => $this->formatTemperature($slotTemperatures),
             ],
             'connectedOntCount' => $onlineCount,
-            'activePortCount' => count($activePonPorts),
+            'activePortCount' => count($activePonIndexes),
+            'activePonIndexes' => $activePonIndexes,
             'onts' => $onts,
             'rxPowerAvailable' => $rxPowers !== [],
             'lastDownCauseAvailable' => $technology === 'GPON' && $lastDownCauses !== [],
             'polledAt' => now(),
         ];
+    }
+
+    public function activePonIndexes(): array
+    {
+        $technology = strtoupper((string) config('huawei_olt.access_technology', 'GPON'));
+        $statusOid = match ($technology) {
+            'GPON' => self::GPON['status'],
+            'EPON' => self::EPON['status'],
+            default => throw new RuntimeException('HUAWEI_OLT_ACCESS_TECHNOLOGY must be GPON or EPON.'),
+        };
+        [$target, $community, $timeout, $retries] = $this->snmpConnection();
+        $cacheKey = 'huawei_olt.active_pon_indexes.'.hash('sha256', $target.'|'.$community.'|'.$technology);
+
+        return Cache::remember($cacheKey, now()->addSeconds(30), function () use (
+            $target,
+            $community,
+            $statusOid,
+            $timeout,
+            $retries,
+        ): array {
+            $statuses = $this->walk($target, $community, $statusOid, $timeout, $retries);
+
+            return $this->activePonIndexesFromStatuses($statuses, $statusOid);
+        });
     }
 
     public function saveConfiguration(): void
@@ -773,6 +795,28 @@ class HuaweiOltSnmpService
         }
 
         return $row;
+    }
+
+    private function activePonIndexesFromStatuses(array $statuses, string $statusOid): array
+    {
+        $activePonPorts = [];
+
+        foreach ($statuses as $oid => $statusValue) {
+            $suffix = $this->oidSuffix($oid, $statusOid);
+            if ($suffix === null) {
+                continue;
+            }
+
+            $indexes = explode('.', $suffix);
+            if (count($indexes) < 2 || $this->integerValue($statusValue) !== 1) {
+                continue;
+            }
+
+            array_pop($indexes);
+            $activePonPorts[implode('.', $indexes)] = true;
+        }
+
+        return array_map('strval', array_keys($activePonPorts));
     }
 
     private function assertServicePortTarget(array $row, int $servicePortId, string $ponIndex, int $ontId): void

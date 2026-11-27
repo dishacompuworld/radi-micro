@@ -93,7 +93,7 @@
 
     @endcan
     <div class="card">
-        <div class="card-header d-flex justify-content-between align-items-center">
+        <div class="card-header huawei-ont-card-header">
             <div>
                 <h5 class="mb-0">{{ $readOnlyOntList ? 'Critical signal maintenance list' : 'ONTs' }}</h5>
                 <span class="text-muted small">
@@ -107,9 +107,26 @@
                     <div class="small text-muted">Prioritized by lowest RX power; only currently online ONTs below -27.5 dBm are listed.</div>
                 @endif
             </div>
+            <div id="huawei-pon-filters" class="d-flex flex-wrap justify-content-center gap-1" role="group" aria-label="Filter ONTs by PON">
+                @foreach(config('huawei_olt.pon_ports', []) as $ponIndex => $pon)
+                    @php
+                        $ponIsActive = is_array($activePonIndexes)
+                            && in_array((string) $ponIndex, $activePonIndexes, true);
+                        $ponStatusKnown = is_array($activePonIndexes);
+                    @endphp
+                    <button type="button"
+                            class="btn btn-sm {{ $ponIsActive ? 'btn-success' : 'btn-outline-secondary' }} huawei-pon-filter"
+                            data-pon-index="{{ $ponIndex }}" data-pon-name="{{ $pon }}"
+                            data-pon-active="{{ $ponIsActive ? 'true' : 'false' }}"
+                            @if($ponStatusKnown && !$ponIsActive) disabled @endif
+                            aria-label="Filter ONTs by PON {{ $pon }}{{ $ponStatusKnown ? ($ponIsActive ? ', active with an online ONT' : ', no online ONT detected') : '' }}"
+                            aria-pressed="false"
+                            title="PON {{ $pon }}{{ $ponStatusKnown ? ($ponIsActive ? ' (active: online ONT)' : ' (no online ONT detected)') : '' }}">{{ $loop->iteration }}</button>
+                @endforeach
+            </div>
             @if(!$readOnlyOntList)
             @can('fetch-huwaie-ont')
-            <form method="POST" action="{{ route('huwaie.onts.refresh') }}"
+            <form class="huawei-ont-refresh-form" method="POST" action="{{ route('huwaie.onts.refresh') }}"
                   onsubmit="return confirm('Replace the saved ONT list with the current registered ONTs from the Huawei OLT?');">
                 @csrf
                 <button class="btn btn-sm btn-outline-primary" type="submit">
@@ -185,6 +202,19 @@
     ];
 @endphp
 <style>
+.huawei-ont-card-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 0.75rem;
+}
+.huawei-ont-refresh-form {
+    justify-self: end;
+}
+.huawei-pon-filter {
+    min-width: 1.8rem;
+    padding: 0.2rem 0.35rem;
+}
 #huawei-onts-table_wrapper {
     padding: 0.75rem 1rem 0;
 }
@@ -288,6 +318,16 @@
 #huawei-onts-table .ont-action-button.is-loading i {
     animation: ont-action-icon-spin 0.8s linear infinite;
 }
+@media (max-width: 991.98px) {
+    .huawei-ont-card-header {
+        grid-template-columns: 1fr;
+        justify-items: center;
+        text-align: center;
+    }
+    .huawei-ont-refresh-form {
+        justify-self: center;
+    }
+}
 @media (max-width: 575.98px) {
     #huawei-onts-table_wrapper .dt-layout-row,
     #huawei-onts-table_wrapper .dt-layout-row:first-child {
@@ -346,8 +386,9 @@ function removeOntTableRow(row) {
 }
 
 document.addEventListener('DOMContentLoaded', function () {
+    let ontTable = null;
     if (window.jQuery && jQuery.fn.DataTable && document.querySelector('#huawei-onts-table')) {
-        jQuery('#huawei-onts-table').DataTable({
+        ontTable = jQuery('#huawei-onts-table').DataTable({
             pageLength: 25,
             lengthMenu: [25, 50, 100],
             scrollX: true,
@@ -364,6 +405,42 @@ document.addEventListener('DOMContentLoaded', function () {
                 emptyTable: 'No ONTs were returned by the configured Huawei MIB table.',
             },
         });
+    }
+
+    const ponFilterButtons = Array.from(document.querySelectorAll('.huawei-pon-filter'));
+    let selectedPon = null;
+    ponFilterButtons.forEach(function (button) {
+        button.addEventListener('click', function () {
+            selectedPon = selectedPon === button.dataset.ponName ? null : button.dataset.ponName;
+
+            ponFilterButtons.forEach(function (filterButton) {
+                const isSelected = filterButton.dataset.ponName === selectedPon;
+                const isActive = filterButton.dataset.ponActive === 'true';
+                filterButton.classList.toggle('btn-primary', isSelected);
+                filterButton.classList.toggle('btn-success', !isSelected && isActive);
+                filterButton.classList.toggle('btn-outline-secondary', !isSelected && !isActive);
+                filterButton.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+            });
+
+            if (ontTable) {
+                const ponSearch = selectedPon === null
+                    ? ''
+                    : '^' + selectedPon.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$';
+                ontTable.column(1).search(ponSearch, true, false).draw();
+                return;
+            }
+
+            document.querySelectorAll('#huawei-onts-table tbody tr[data-ont-key]').forEach(function (row) {
+                const ponCell = row.querySelector('td:nth-child(2)');
+                row.hidden = selectedPon !== null && ponCell.textContent.trim() !== selectedPon;
+            });
+        });
+    });
+    const firstAvailablePonButton = ponFilterButtons.find(function (button) {
+        return !button.disabled;
+    });
+    if (firstAvailablePonButton) {
+        firstAvailablePonButton.click();
     }
 
     const deleteModalElement = document.getElementById('ont-delete-confirmation');
