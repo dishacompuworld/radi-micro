@@ -306,7 +306,7 @@ class HuaweiOltLogController extends Controller
         if (preg_match('/event=(?:LOGIN_FAILED|SSH_PROBE)\b/i', $message)) {
             return 'warning';
         }
-        if (preg_match('/event=(?:LOGIN_SUCCESS|ONT_ONLINE|RECOVERED|CONFIG_SAVE_COMPLETED|DYING_GASP_CLEARED|LOS_CLEARED)\b/i', $message)) {
+        if (preg_match('/event=(?:LOGIN_SUCCESS|ONT_ONLINE|RECOVERED|CONFIG_SAVE_COMPLETED|DYING_GASP_CLEARED|LOS_CLEARED|OPTICAL_LOW_CLEARED|SIGNAL_DEGRADE_CLEARED)\b/i', $message)) {
             return 'success';
         }
         if (preg_match('/event=(?:ONT_OFFLINE|ONT_LOSI|DYING_GASP|ROGUE_ONT)\b/i', $message)) {
@@ -314,6 +314,9 @@ class HuaweiOltLogController extends Controller
         }
         if (preg_match('/event=(?:DYING_GASP_CLEARED|LOS_CLEARED)\b/i', $message)) {
             return 'success';
+        }
+        if (preg_match('/event=SIGNAL_DEGRADE\b/i', $message)) {
+            return 'critical';
         }
         if (preg_match('/event=OPTICAL_LOW\b/i', $message)) {
             return 'warning';

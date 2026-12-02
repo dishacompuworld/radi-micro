@@ -350,6 +350,123 @@ class SnmpTrapDecoder
         $values = array_column($details, 'value');
 
         if (
+            count($values) >= 14
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 5
+            && ($values[2] ?? null) === 2
+            && is_string($values[3] ?? null)
+            && filter_var($values[3], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && ($values[6] ?? null) === 771751952
+            && in_array($values[7] ?? null, [11, 27, 28], true)
+            && $this->isHuaweiTimestamp($values[8] ?? null)
+            && ($values[9] ?? null) === 0
+            && ($values[10] ?? null) === 2
+            && is_int($values[11] ?? null)
+            && $values[11] >= 0
+            && $values[11] <= 15
+            && is_int($values[12] ?? null)
+            && $values[12] >= 0
+            && $values[12] <= 254
+            && is_string($values[13] ?? null)
+        ) {
+            $description = $values[13];
+            if (preg_match('/\A([^?]+)\?alarm-policy(?:_.*)?\z/i', $description, $descriptionMatch)) {
+                $description = trim($descriptionMatch[1]);
+            }
+            $identity = 'ONT '.$values[12];
+            if ($description !== '') {
+                $identity .= ' ('.$description.')';
+            }
+            $pon = '0/'.$values[10].'/'.$values[11];
+
+            if (in_array($values[7], [11, 28], true)) {
+                return 'event=OPTICAL_LOW_CLEARED; Optical signal level recovered: '.$identity
+                    .' at GPON '.$pon;
+            }
+
+            return 'event=OPTICAL_LOW; Optical signal degradation: '.$identity
+                .' at GPON '.$pon.' (alarm active)';
+        }
+
+        if (
+            count($values) >= 14
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 4
+            && ($values[2] ?? null) === 2
+            && ($values[6] ?? null) === 771751951
+            && in_array($values[7] ?? null, [11, 27, 28], true)
+            && $this->isHuaweiTimestamp($values[8] ?? null)
+            && ($values[9] ?? null) === 0
+            && ($values[10] ?? null) === 2
+            && is_int($values[11] ?? null)
+            && $values[11] >= 0
+            && $values[11] <= 15
+            && is_int($values[12] ?? null)
+            && $values[12] >= 0
+            && $values[12] <= 254
+            && is_string($values[13] ?? null)
+        ) {
+            $description = $values[13];
+            if (preg_match('/\A([^?]+)\?alarm-policy(?:_.*)?\z/i', $description, $descriptionMatch)) {
+                $description = trim($descriptionMatch[1]);
+            }
+            $identity = 'ONT '.$values[12];
+            if ($description !== '') {
+                $identity .= ' ('.$description.')';
+            }
+            $pon = '0/'.$values[10].'/'.$values[11];
+
+            if (in_array($values[7], [11, 28], true)) {
+                return 'event=SIGNAL_DEGRADE_CLEARED; ONT signal degradation cleared: '.$identity
+                    .' at GPON '.$pon;
+            }
+
+            return 'event=SIGNAL_DEGRADE; ONT signal degradation: '.$identity
+                .' at GPON '.$pon.' (alarm active)';
+        }
+
+        if (
+            count($values) >= 15
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 4
+            && ($values[2] ?? null) === 2
+            && ($values[6] ?? null) === 771751961
+            && in_array($values[7] ?? null, [11, 27, 28], true)
+            && $this->isHuaweiTimestamp($values[8] ?? null)
+            && ($values[9] ?? null) === 0
+            && ($values[10] ?? null) === 2
+            && is_int($values[11] ?? null)
+            && $values[11] >= 0
+            && $values[11] <= 15
+            && is_int($values[12] ?? null)
+            && $values[12] >= 0
+            && $values[12] <= 254
+            && is_string($values[13] ?? null)
+            && $values[13] !== ''
+            && is_string($values[14] ?? null)
+        ) {
+            $model = trim((string) preg_replace('/\ANOCLEICODE/i', '', trim($values[13])));
+            $description = $values[14];
+            if (preg_match('/\A([^?]+)\?alarm-policy(?:_.*)?\z/i', $description, $descriptionMatch)) {
+                $description = trim($descriptionMatch[1]);
+            }
+            $identity = 'ONT '.$values[12];
+            if ($description !== '') {
+                $identity .= ' ('.$description.')';
+            }
+            $pon = '0/'.$values[10].'/'.$values[11];
+            $modelSuffix = $model === '' ? '' : ' model '.$model;
+
+            if (in_array($values[7], [11, 28], true)) {
+                return 'event=OPTICAL_LOW_CLEARED; Low Rx optical power alarm cleared: '.$identity
+                    .$modelSuffix.' at GPON '.$pon;
+            }
+
+            return 'event=OPTICAL_LOW; Low Rx optical power: '.$identity
+                .$modelSuffix.' at GPON '.$pon.' (alarm active)';
+        }
+
+        if (
             count($values) >= 15
             && ($values[0] ?? null) === 0
             && ($values[1] ?? null) === 3
@@ -481,13 +598,15 @@ class SnmpTrapDecoder
             && $this->isHuaweiTimestamp($values[8] ?? null)
             && is_string($values[9] ?? null)
             && preg_match('/\A[a-z0-9._-]{1,64}\z/i', $values[9])
-            && ($values[10] ?? null) === 3
+            && in_array($values[10] ?? null, [3, 6], true)
             && is_string($values[11] ?? null)
             && filter_var($values[11], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
             && ($values[12] ?? null) === 2
         ) {
+            $channel = $values[10] === 6 ? ' via NMS/Web Management' : '';
+
             return 'event=LOGIN_FAILED; Failed OLT login for user '
-                ."'".$values[9]."' from ".$values[11];
+                ."'".$values[9]."'".$channel.' from '.$values[11];
         }
 
         if (
@@ -682,8 +801,11 @@ class SnmpTrapDecoder
 
         $vendor = $this->decodeHuaweiVendor($values[11]);
         $model = trim($values[12]);
+        if ($vendor === 'ALCL') {
+            $model = trim((string) preg_replace('/\ANOCLEICODE/i', '', $model));
+        }
         $firmwareVersion = trim($values[13]);
-        if ($vendor === null || $model === '' || ! preg_match('/\AV\d/i', $firmwareVersion)) {
+        if ($vendor === null || $model === '' || $firmwareVersion === '') {
             return null;
         }
 

@@ -210,6 +210,14 @@ class SnmpTrapDecoderTest extends TestCase
             0, 3, 3, '183.87.185.142', 54, 0, 1, -100646400, 1, 0, 0, 1330532428,
             'ONPL71000', 'V6.0.4P1T8 ', 2, -1, 1, 1, '', 2, '', '', '',
         ]));
+        $nokiaMessage = $decoder->formatTrapMessage('SNMPv2c', $vendorOid, $this->huaweiVarbinds([
+            0, 3, 3, '192.168.1.50', 54, 0, 1, -100644352, 8, 0, 0, 1095517004,
+            'NOCLEICODEG2425GA', '3FE49362IJHK51', 3, -1, 1, 1, '', 2, '', '', '',
+        ]));
+        $nokiaIdentity = $decoder->huaweiRunState($vendorOid, $this->huaweiVarbinds([
+            0, 3, 3, '192.168.1.50', 54, 0, 1, -100644352, 8, 0, 0, 1095517004,
+            'NOCLEICODEG2425GA', '3FE49362IJHK51', 3, -1, 1, 1, '', 2, '', '', '',
+        ]));
         $syGponMessage = $decoder->formatTrapMessage('SNMPv2c', $vendorOid, $this->huaweiVarbinds([
             0, 3, 3, '192.168.1.50', 54, 0, 1, -100644352, 13, 0, 0, 2018529102,
             'SY-GPON-1000-2WDONT', 'V3.1.13', 2, -1, 1, 1, '', 2, '', '', '',
@@ -250,6 +258,21 @@ class SnmpTrapDecoderTest extends TestCase
             $onplIdentity
         );
         $this->assertSame(
+            'event=ONT_ONLINE; ONT Online: G2425GA recovered at 0/2/10 ONT-ID 8',
+            $nokiaMessage
+        );
+        $this->assertSame(
+            [
+                'pon' => '0/2/10',
+                'ont_id' => 8,
+                'status' => 'Online',
+                'vendor' => 'ALCL',
+                'model' => 'G2425GA',
+                'firmware_version' => '3FE49362IJHK51',
+            ],
+            $nokiaIdentity
+        );
+        $this->assertSame(
             'event=ONT_ONLINE; ONT Online: SY-GPON-1000-2WDONT recovered at 0/2/10 ONT-ID 13',
             $syGponMessage
         );
@@ -284,6 +307,71 @@ class SnmpTrapDecoderTest extends TestCase
         $this->assertSame(
             'event=LOS_CLEARED; LOS/LOB recovered: ONT 13 (HarshalaTawadeFtth) model SY-GPON-1000-2WDONT at 0/2/10',
             $losCleared
+        );
+    }
+
+    public function test_it_formats_huawei_ont_optical_degradation_alarm_and_clear(): void
+    {
+        $active = $this->formatHuaweiPayload([
+            0, 5, 2, '192.168.1.50', 772939778, 2035, 771751952, 27,
+            '2026-12-01 21:55:18Z', 0, 2, 4, 21, 'VijayKumbharAliONU?alarm-policy_0',
+        ]);
+        $cleared = $this->formatHuaweiPayload([
+            0, 5, 2, '192.168.1.50', 772939778, 2035, 771751952, 11,
+            '2026-12-01 21:55:18Z', 0, 2, 4, 21, 'VijayKumbharAliONU?alarm-policy_0',
+        ]);
+
+        $this->assertSame(
+            'event=OPTICAL_LOW; Optical signal degradation: ONT 21 (VijayKumbharAliONU) at GPON 0/2/4 (alarm active)',
+            $active
+        );
+        $this->assertSame(
+            'event=OPTICAL_LOW_CLEARED; Optical signal level recovered: ONT 21 (VijayKumbharAliONU) at GPON 0/2/4',
+            $cleared
+        );
+    }
+
+    public function test_it_formats_huawei_signal_degrade_alarm_and_clear(): void
+    {
+        $active = $this->formatHuaweiPayload([
+            0, 4, 2, '192.168.1.50', 772874242, 2074, 771751951, 27,
+            '2026-12-02 02:40:57Z', 0, 2, 1, 9, 'KiranSakoskarONU?alarm-policy_0',
+        ]);
+        $cleared = $this->formatHuaweiPayload([
+            0, 4, 2, '192.168.1.50', 772874242, 2074, 771751951, 11,
+            '2026-12-02 02:40:57Z', 0, 2, 1, 9, 'KiranSakoskarONU?alarm-policy_0',
+        ]);
+
+        $this->assertSame(
+            'event=SIGNAL_DEGRADE; ONT signal degradation: ONT 9 (KiranSakoskarONU) at GPON 0/2/1 (alarm active)',
+            $active
+        );
+        $this->assertSame(
+            'event=SIGNAL_DEGRADE_CLEARED; ONT signal degradation cleared: ONT 9 (KiranSakoskarONU) at GPON 0/2/1',
+            $cleared
+        );
+    }
+
+    public function test_it_formats_huawei_low_rx_optical_power_alarm_and_clear(): void
+    {
+        $active = $this->formatHuaweiPayload([
+            0, 4, 2, '192.168.1.50', 772874247, 2081, 771751961, 27,
+            '2026-12-02 03:12:25Z', 0, 2, 10, 1, 'NOCLEICODEG2425GA',
+            'BhoreFtth?alarm-policy_0',
+        ]);
+        $cleared = $this->formatHuaweiPayload([
+            0, 4, 2, '192.168.1.50', 772874247, 2081, 771751961, 11,
+            '2026-12-02 03:12:25Z', 0, 2, 10, 1, 'NOCLEICODEG2425GA',
+            'BhoreFtth?alarm-policy_0',
+        ]);
+
+        $this->assertSame(
+            'event=OPTICAL_LOW; Low Rx optical power: ONT 1 (BhoreFtth) model G2425GA at GPON 0/2/10 (alarm active)',
+            $active
+        );
+        $this->assertSame(
+            'event=OPTICAL_LOW_CLEARED; Low Rx optical power alarm cleared: ONT 1 (BhoreFtth) model G2425GA at GPON 0/2/10',
+            $cleared
         );
     }
 
@@ -322,6 +410,19 @@ class SnmpTrapDecoderTest extends TestCase
 
         $this->assertSame(
             "event=LOGIN_FAILED; Failed OLT login for user 'root' from 138.226.239.234",
+            $message
+        );
+    }
+
+    public function test_it_formats_huawei_nms_authentication_failure_with_username_and_ip(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 3, 2, '192.168.1.50', 239271941, 22938, 234881030, 10,
+            '2026-12-02 03:23:55Z', 'NMS', 6, '151.243.11.230', 2, '--',
+        ]);
+
+        $this->assertSame(
+            "event=LOGIN_FAILED; Failed OLT login for user 'NMS' via NMS/Web Management from 151.243.11.230",
             $message
         );
     }

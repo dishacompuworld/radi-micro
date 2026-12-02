@@ -52,6 +52,41 @@ class HuaweiOltLogsTest extends TestCase
         }
     }
 
+    public function test_signal_degrade_messages_are_classified_as_critical(): void
+    {
+        $syslogPath = tempnam(sys_get_temp_dir(), 'huawei-olt-syslog-');
+        $trapPath = tempnam(sys_get_temp_dir(), 'huawei-olt-traps-');
+        $this->assertNotFalse($syslogPath);
+        $this->assertNotFalse($trapPath);
+
+        try {
+            file_put_contents(
+                $syslogPath,
+                '[2026-12-02 17:00:00] 192.168.1.50:514 event=SIGNAL_DEGRADE; ONT signal degradation: ONT 9 (KiranSakoskarONU) at GPON 0/2/1 (alarm active)'.PHP_EOL
+            );
+            file_put_contents($trapPath, '');
+            config()->set('huawei_olt.syslog.path', $syslogPath);
+            config()->set('huawei_olt.traps.path', $trapPath);
+            URL::forceRootUrl('http://localhost');
+            $this->actingAs(new User);
+
+            $this->get(route('huwaie.logs.recent'))
+                ->assertOk()
+                ->assertJsonPath('logs.0.category', 'critical')
+                ->assertJsonPath(
+                    'logs.0.message',
+                    'event=SIGNAL_DEGRADE; ONT signal degradation: ONT 9 (KiranSakoskarONU) at GPON 0/2/1 (alarm active)'
+                );
+        } finally {
+            if (is_file($syslogPath)) {
+                unlink($syslogPath);
+            }
+            if (is_file($trapPath)) {
+                unlink($trapPath);
+            }
+        }
+    }
+
     public function test_huawei_logs_page_and_recent_messages_use_the_configured_syslog_file(): void
     {
         $path = tempnam(sys_get_temp_dir(), 'huawei-olt-logs-');

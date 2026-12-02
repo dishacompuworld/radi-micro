@@ -33,7 +33,6 @@
         <div class="card-body">
             <div class="alert alert-info" role="status">
                 Huawei syslog entries from {{ $huaweiSourceIp }} and Huawei MA5800-X2 SNMP traps are shown here.
-                Syslog (UDP {{ $port }}) and SNMP traps (UDP {{ $trapPort }}) are received by separate services.
             </div>
             <div id="huawei-trap-service-error" class="alert alert-danger d-none" role="alert"></div>
             <div id="huawei-log-error" class="alert alert-danger d-none" role="alert"></div>
