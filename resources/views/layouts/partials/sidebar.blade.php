@@ -330,6 +330,13 @@
                   </a>
                 </li>
                 @endcan
+                @can('huwaie-olt-logs')
+                <li class="menu-item {{ request()->routeIs('huwaie.logs*') ? 'active' : '' }}">
+                  <a href="{{ route('huwaie.logs') }}" class="menu-link">
+                    <div data-i18n="Logs">Logs</div>
+                  </a>
+                </li>
+                @endcan
               </ul>
             </li>
             @endcan

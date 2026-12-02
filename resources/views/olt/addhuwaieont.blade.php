@@ -155,21 +155,9 @@
                     </tr>
                 </thead>
                 <tbody>
-                    @forelse($onts as $ont)
+                    @foreach($onts as $ont)
                         @include('olt.partials.ont-row', ['ont' => $ont, 'readOnly' => $readOnlyOntList])
-                    @empty
-                        <tr>
-                            <td colspan="{{ $readOnlyOntList ? 8 : 9 }}" class="text-center text-muted py-4">
-                                @if($ontFilter === 'fiber')
-                                    No stored ONTs currently match the fiber-fault filter.
-                                @elseif($ontFilter === 'critical-signal')
-                                    No online ONTs currently have RX power below -27.5 dBm.
-                                @else
-                                    No ONTs are saved yet. Use Fetch ONTs to load the registered ONTs from the Huawei OLT.
-                                @endif
-                            </td>
-                        </tr>
-                    @endforelse
+                    @endforeach
                 </tbody>
             </table>
         </div>
@@ -402,7 +390,11 @@ document.addEventListener('DOMContentLoaded', function () {
             columnDefs: @json($ontTableColumnDefs),
             language: {
                 search: 'Search ONTs:',
-                emptyTable: 'No ONTs were returned by the configured Huawei MIB table.',
+                emptyTable: @json($ontFilter === 'fiber'
+                    ? 'No stored ONTs currently match the fiber-fault filter.'
+                    : ($ontFilter === 'critical-signal'
+                        ? 'No online ONTs currently have RX power below -27.5 dBm.'
+                        : 'No ONTs are saved yet. Use Fetch ONTs to load the registered ONTs from the Huawei OLT.')),
             },
         });
     }

@@ -100,6 +100,24 @@ class HuaweiOltSnmpServiceTest extends TestCase
         $this->assertSame('-19.90 dBm', $snapshot['onts'][0]['rx_power']);
     }
 
+    public function test_it_maps_negative_gpon_last_down_cause_sentinels_to_null(): void
+    {
+        config([
+            'huawei_olt.access_technology' => 'GPON',
+            'huawei_olt.pon_ports' => ['4194320384' => '0/2/0'],
+        ]);
+        $service = new FakeHuaweiOltSnmpService([
+            '1.3.6.1.4.1.2011.6.128.1.1.2.46.1.15.4194320384.3' => '1',
+            '1.3.6.1.4.1.2011.6.128.1.1.2.46.1.24.4194320384.3' => '-1',
+            '1.3.6.1.4.1.2011.6.128.1.1.2.51.1.4.4194320384.3' => '-1990',
+        ]);
+        $service->getResponses = ['OLT description', 'Test OLT', '100'];
+
+        $snapshot = $service->dashboard();
+
+        $this->assertNull($snapshot['onts'][0]['last_down_cause']);
+    }
+
     public function test_it_reports_each_pon_with_an_online_ont_as_active(): void
     {
         config([

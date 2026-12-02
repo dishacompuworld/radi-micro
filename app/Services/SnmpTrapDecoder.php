@@ -1,0 +1,905 @@
+<?php
+
+namespace App\Services;
+
+use InvalidArgumentException;
+
+class SnmpTrapDecoder
+{
+    private const SNMP_TRAP_OID = '1.3.6.1.6.3.1.1.4.1.0';
+    private const SYS_UPTIME_OID = '1.3.6.1.2.1.1.3.0';
+    private const HUAWEI_MA5800_X2_OID = '1.3.6.1.4.1.2011.2.317';
+
+    public function decode(string $packet): array
+    {
+        $offset = 0;
+        [$tag, $message] = $this->readTlv($packet, $offset);
+        if ($tag !== 0x30 || $offset !== strlen($packet)) {
+            throw new InvalidArgumentException('Malformed SNMP message sequence.');
+        }
+
+        $offset = 0;
+        [$tag, $versionBytes] = $this->readTlv($message, $offset);
+        if ($tag !== 0x02) {
+            throw new InvalidArgumentException('SNMP message version is missing.');
+        }
+
+        $version = $this->decodeInteger($versionBytes);
+        if (! in_array($version, [0, 1], true)) {
+            throw new InvalidArgumentException('Only SNMPv1 and SNMPv2c traps are supported.');
+        }
+
+        [$tag] = $this->readTlv($message, $offset);
+        if ($tag !== 0x04) {
+            throw new InvalidArgumentException('SNMP community field is missing.');
+        }
+
+        [$pduTag, $pdu] = $this->readTlv($message, $offset);
+        if ($offset !== strlen($message)) {
+            throw new InvalidArgumentException('Unexpected data after SNMP PDU.');
+        }
+
+        if ($version === 0 && $pduTag === 0xA4) {
+            return $this->decodeV1Trap($pdu);
+        }
+
+        if ($version === 1 && $pduTag === 0xA7) {
+            return $this->decodeV2Trap($pdu);
+        }
+
+        throw new InvalidArgumentException('SNMP message is not a supported trap PDU.');
+    }
+
+    public function formatTrapMessage(string $version, string $trapOid, array $varbinds, ?string $ontName = null): string
+    {
+        $name = $this->trapName($trapOid);
+        if ($version === 'SNMPv1' && $name === 'SNMPv2c trap') {
+            $name = 'SNMPv1 trap';
+        }
+
+        return $this->formatMessage($name, $trapOid, $varbinds, $ontName);
+    }
+
+    /**
+     * @return array{pon: string, ont_id: int}|null
+     */
+    public function huaweiUniIdentity(string $trapOid, array $varbinds): ?array
+    {
+        if ($trapOid !== self::HUAWEI_MA5800_X2_OID) {
+            return null;
+        }
+
+        $details = array_values(array_filter(
+            $varbinds,
+            static fn (array $varbind): bool => ! in_array(
+                $varbind['oid'] ?? null,
+                [self::SYS_UPTIME_OID, self::SNMP_TRAP_OID],
+                true,
+            ),
+        ));
+        $detailOids = array_unique(array_column($details, 'oid'));
+        if (count($details) < 12 || count($detailOids) !== 1 || reset($detailOids) !== $trapOid) {
+            return null;
+        }
+
+        return $this->huaweiUniIdentityFromValues(array_column($details, 'value'));
+    }
+
+    /**
+     * @return array{pon: string, ont_id: int, status: 'Online'|'Offline', vendor?: string, model?: string, firmware_version?: string}|null
+     */
+    public function huaweiRunState(string $trapOid, array $varbinds): ?array
+    {
+        if ($trapOid !== self::HUAWEI_MA5800_X2_OID) {
+            return null;
+        }
+
+        $details = array_values(array_filter(
+            $varbinds,
+            static fn (array $varbind): bool => ! in_array(
+                $varbind['oid'] ?? null,
+                [self::SYS_UPTIME_OID, self::SNMP_TRAP_OID],
+                true,
+            ),
+        ));
+        $detailOids = array_unique(array_column($details, 'oid'));
+        if (count($details) < 10 || count($detailOids) !== 1 || reset($detailOids) !== $trapOid) {
+            return null;
+        }
+
+        return $this->huaweiRunStateFromValues(array_column($details, 'value'));
+    }
+
+    public function isDuplicateVtySessionTrap(string $trapOid, array $varbinds): bool
+    {
+        if ($trapOid !== self::HUAWEI_MA5800_X2_OID) {
+            return false;
+        }
+
+        $details = array_values(array_filter(
+            $varbinds,
+            static fn (array $varbind): bool => ! in_array(
+                $varbind['oid'] ?? null,
+                [self::SYS_UPTIME_OID, self::SNMP_TRAP_OID],
+                true,
+            ),
+        ));
+        $detailOids = array_unique(array_column($details, 'oid'));
+        if (count($details) < 10 || count($detailOids) !== 1 || reset($detailOids) !== $trapOid) {
+            return false;
+        }
+
+        $values = array_column($details, 'value');
+
+        return ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 7
+            && ($values[2] ?? null) === 3
+            && ($values[4] ?? null) === 766
+            && is_string($values[5] ?? null)
+            && preg_match('/\A[a-z0-9._-]{1,64}\z/i', $values[5]) === 1
+            && ($values[6] ?? null) === 3
+            && is_string($values[7] ?? null)
+            && filter_var($values[7], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false
+            && in_array([$values[8] ?? null, $values[9] ?? null], [[1, 0], [0, 1]], true);
+    }
+
+    private function decodeV2Trap(string $pdu): array
+    {
+        $offset = 0;
+        $this->readExpected($pdu, $offset, 0x02);
+        $this->readExpected($pdu, $offset, 0x02);
+        $this->readExpected($pdu, $offset, 0x02);
+        [$tag, $bindings] = $this->readTlv($pdu, $offset);
+        if ($tag !== 0x30 || $offset !== strlen($pdu)) {
+            throw new InvalidArgumentException('SNMPv2 trap variable bindings are malformed.');
+        }
+
+        $varbinds = $this->decodeVarbinds($bindings);
+        $trapOid = '';
+        foreach ($varbinds as $varbind) {
+            if ($varbind['oid'] === self::SNMP_TRAP_OID) {
+                $trapOid = (string) $varbind['value'];
+                break;
+            }
+        }
+
+        return [
+            'version' => 'SNMPv2c',
+            'trap_oid' => $trapOid,
+            'message' => $this->formatMessage($this->trapName($trapOid), $trapOid, $varbinds),
+            'varbinds' => $varbinds,
+        ];
+    }
+
+    private function decodeV1Trap(string $pdu): array
+    {
+        $offset = 0;
+        [$tag, $enterpriseBytes] = $this->readTlv($pdu, $offset);
+        if ($tag !== 0x06) {
+            throw new InvalidArgumentException('SNMPv1 enterprise OID is missing.');
+        }
+        $enterpriseOid = $this->decodeOid($enterpriseBytes);
+
+        [$tag, $agentAddress] = $this->readTlv($pdu, $offset);
+        if ($tag !== 0x40 || strlen($agentAddress) !== 4) {
+            throw new InvalidArgumentException('SNMPv1 agent address is malformed.');
+        }
+
+        [$tag, $genericBytes] = $this->readTlv($pdu, $offset);
+        if ($tag !== 0x02) {
+            throw new InvalidArgumentException('SNMPv1 generic trap type is missing.');
+        }
+        $genericTrap = $this->decodeInteger($genericBytes);
+
+        [$tag, $specificBytes] = $this->readTlv($pdu, $offset);
+        if ($tag !== 0x02) {
+            throw new InvalidArgumentException('SNMPv1 specific trap type is missing.');
+        }
+        $specificTrap = $this->decodeInteger($specificBytes);
+
+        $this->decodeUnsigned($this->readExpected($pdu, $offset, 0x43));
+        [$tag, $bindings] = $this->readTlv($pdu, $offset);
+        if ($tag !== 0x30 || $offset !== strlen($pdu)) {
+            throw new InvalidArgumentException('SNMPv1 trap variable bindings are malformed.');
+        }
+
+        $varbinds = $this->decodeVarbinds($bindings);
+        $genericNames = [
+            0 => 'coldStart',
+            1 => 'warmStart',
+            2 => 'linkDown',
+            3 => 'linkUp',
+            4 => 'authenticationFailure',
+            5 => 'egpNeighborLoss',
+            6 => 'enterpriseSpecific',
+        ];
+        $trapName = $genericNames[$genericTrap] ?? 'genericTrap'.$genericTrap;
+        if ($genericTrap === 6) {
+            $trapName .= ' (specific '.$specificTrap.')';
+        }
+
+        $trapOid = $genericTrap === 6
+            ? $enterpriseOid.'.0.'.$specificTrap
+            : ($genericTrap >= 0 && $genericTrap <= 5
+                ? '1.3.6.1.6.3.1.1.5.'.($genericTrap + 1)
+                : $enterpriseOid);
+
+        return [
+            'version' => 'SNMPv1',
+            'trap_oid' => $trapOid,
+            'message' => $this->formatMessage($trapName, $trapOid, $varbinds),
+            'varbinds' => $varbinds,
+            'agent_address' => implode('.', array_values(unpack('C4', $agentAddress))),
+        ];
+    }
+
+    private function decodeVarbinds(string $sequence): array
+    {
+        $offset = 0;
+        $varbinds = [];
+
+        while ($offset < strlen($sequence)) {
+            [$tag, $varbind] = $this->readTlv($sequence, $offset);
+            if ($tag !== 0x30) {
+                throw new InvalidArgumentException('SNMP variable binding is malformed.');
+            }
+
+            $varbindOffset = 0;
+            [$oidTag, $oidBytes] = $this->readTlv($varbind, $varbindOffset);
+            if ($oidTag !== 0x06) {
+                throw new InvalidArgumentException('SNMP variable binding OID is missing.');
+            }
+            [$valueTag, $valueBytes] = $this->readTlv($varbind, $varbindOffset);
+            if ($varbindOffset !== strlen($varbind)) {
+                throw new InvalidArgumentException('Unexpected data in SNMP variable binding.');
+            }
+
+            $varbinds[] = [
+                'oid' => $this->decodeOid($oidBytes),
+                'value' => $this->decodeValue($valueTag, $valueBytes),
+            ];
+        }
+
+        return $varbinds;
+    }
+
+    private function decodeValue(int $tag, string $value): string|int
+    {
+        return match ($tag) {
+            0x02 => $this->decodeInteger($value),
+            0x04 => substr(preg_replace('/[^\P{C}\t\r\n]/u', '?', $value) ?? '', 0, 2048),
+            0x05 => 'NULL',
+            0x06 => $this->decodeOid($value),
+            0x40 => $this->decodeIpAddress($value),
+            0x41, 0x42, 0x43, 0x46 => $this->decodeUnsigned($value),
+            default => '0x'.bin2hex(substr($value, 0, 256)),
+        };
+    }
+
+    private function formatMessage(string $name, string $trapOid, array $varbinds, ?string $ontName = null): string
+    {
+        $details = [];
+        $parts = [];
+        foreach ($varbinds as $varbind) {
+            if (in_array($varbind['oid'], [self::SYS_UPTIME_OID, self::SNMP_TRAP_OID], true)) {
+                continue;
+            }
+            $details[] = $varbind;
+        }
+
+        $detailOids = array_unique(array_column($details, 'oid'));
+        if (
+            $trapOid === self::HUAWEI_MA5800_X2_OID
+            && count($details) > 1
+            && count($detailOids) === 1
+            && reset($detailOids) === $trapOid
+        ) {
+            $knownEvent = $this->formatKnownHuaweiEvent($details, $ontName);
+            if ($knownEvent !== null) {
+                return $knownEvent;
+            }
+        }
+
+        if (count($details) > 1 && count($detailOids) === 1 && reset($detailOids) === $trapOid) {
+            $values = array_map(
+                static fn (array $varbind): string => (string) $varbind['value'],
+                $details,
+            );
+            $readable = implode(' ', $values);
+            $parts[] = 'event='.$this->classifyHuaweiEvent($readable);
+
+            if (preg_match('/\b([0-9A-F]{16})\b/i', $readable, $snMatch)) {
+                $parts[] = 'SN='.$snMatch[1];
+            }
+            $fsp = null;
+            if (preg_match('/Frame(?:ID)?:\s*(\d+),\s*Slot(?:ID)?:\s*(\d+),\s*Port(?:ID)?:\s*(\d+)/i', $readable, $fspMatch)) {
+                $fsp = $fspMatch[1].'/'.$fspMatch[2].'/'.$fspMatch[3];
+            } else {
+                foreach ($details as $varbind) {
+                    $fsp = $this->decodeHuaweiGponIfIndex($varbind['value']);
+                    if ($fsp !== null) {
+                        break;
+                    }
+                }
+            }
+            if ($fsp !== null) {
+                $parts[] = 'F/S/P='.$fsp;
+            }
+            if (preg_match('/ONT\s*ID:\s*(\d+)/i', $readable, $ontMatch)) {
+                $parts[] = 'ONT ID='.(int) $ontMatch[1];
+            }
+
+            $parts[] = 'payload fields: '.implode(', ', array_map(
+                fn (int $index, array $varbind): string => ($index + 1).'='.$this->formatHuaweiPayloadValue($varbind['value']),
+                array_keys($details),
+                $details,
+            ));
+        } else {
+            foreach ($details as $varbind) {
+                $parts[] = $varbind['oid'].'='.$varbind['value'];
+            }
+        }
+
+        $message = $name.($trapOid !== '' ? ' ['.$trapOid.']' : '');
+
+        return $parts === [] ? $message : $message.'; '.implode('; ', $parts);
+    }
+
+    private function formatKnownHuaweiEvent(array $details, ?string $ontName = null): ?string
+    {
+        $values = array_column($details, 'value');
+
+        if (
+            count($values) >= 15
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 3
+            && ($values[2] ?? null) === 2
+            && is_string($values[3] ?? null)
+            && filter_var($values[3], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && in_array($values[6] ?? null, [771751969, 771751970], true)
+            && is_int($values[7] ?? null)
+            && in_array($values[7] ?? null, [11, 27, 28], true)
+            && $this->isHuaweiTimestamp($values[8])
+            && is_int($values[9] ?? null)
+            && ($values[9] ?? null) === 0
+            && in_array($values[10] ?? null, [2, 3], true)
+            && is_int($values[11] ?? null)
+            && $values[11] >= 0
+            && $values[11] <= 15
+            && is_int($values[12] ?? null)
+            && $values[12] >= 0
+            && $values[12] <= 254
+            && is_string($values[13] ?? null)
+            && $values[13] !== ''
+            && is_string($values[14] ?? null)
+        ) {
+            $alarmCode = $values[6];
+            $alarmStatus = $values[7];
+            $fsp = '0/'.$values[10].'/'.$values[11];
+            $ontId = $values[12];
+            $model = $values[13];
+            $description = $values[14];
+            if (preg_match('/\A([^?]+)\?alarm-policy(?:_.*)?\z/i', $description, $descriptionMatch)) {
+                $description = trim($descriptionMatch[1]);
+            }
+            $subscriber = $ontName !== null && trim($ontName) !== '' ? trim($ontName) : $description;
+            $identity = 'ONT '.$ontId.' ('.$subscriber.')';
+
+            if (in_array($alarmStatus, [11, 28], true)) {
+                if ($alarmCode === 771751969) {
+                    return 'event=DYING_GASP_CLEARED; Dying Gasp recovered: '.$identity
+                        .' model '.$model.' at '.$fsp;
+                }
+
+                return 'event=LOS_CLEARED; LOS/LOB recovered: '.$identity
+                    .' model '.$model.' at '.$fsp;
+            }
+
+            if ($alarmCode === 771751969) {
+                return 'event=DYING_GASP; Dying Gasp: '.$identity
+                    .' model '.$model.' at '.$fsp.' (alarm active)';
+            }
+
+            return 'event=ONT_LOSI; LOS/LOB: '.$identity
+                .' model '.$model.' at '.$fsp.' (alarm active)';
+        }
+
+        if (
+            count($values) >= 15
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 5
+            && ($values[2] ?? null) === 2
+            && $this->isHuaweiTimestamp($values[8] ?? null)
+            && ($values[9] ?? null) === 0
+            && ($values[10] ?? null) === 2
+            && is_int($values[11] ?? null)
+            && $values[11] >= 0
+            && $values[11] <= 15
+            && is_int($values[12] ?? null)
+            && $values[12] >= 0
+            && $values[12] <= 254
+            && is_string($values[13] ?? null)
+            && $values[13] !== ''
+            && is_string($values[14] ?? null)
+            && preg_match('/\A([^?]+)\?alarm-policy(?:_.*)?\z/i', $values[14], $subscriberMatch)
+        ) {
+            $subscriber = trim($subscriberMatch[1]);
+            if ($subscriber !== '') {
+                return 'event=ONT_OFFLINE; ONT Offline: '.$subscriber.' ('.$values[13].') at '
+                    .$values[9].'/'.$values[10].'/'.$values[11].' ONT-ID '.$values[12];
+            }
+        }
+
+        $hardwareDetails = $this->huaweiOnlineHardwareDetailsFromValues($values);
+        $fsp = $this->decodeHuaweiGponIfIndex($values[7] ?? '');
+        if (
+            $hardwareDetails !== null
+            && $fsp !== null
+            && is_int($values[8] ?? null)
+            && $values[8] >= 0
+            && $values[8] <= 254
+        ) {
+            $ontName = trim((string) $ontName);
+            $identity = $ontName === ''
+                ? $hardwareDetails['model']
+                : $ontName.' ('.$hardwareDetails['model'].')';
+
+            return 'event=ONT_ONLINE; ONT Online: '.$identity.' recovered at '.$fsp.' ONT-ID '.$values[8];
+        }
+
+        $runState = $this->huaweiRunStateFromValues($values);
+        if ($runState !== null) {
+            $name = trim((string) $ontName);
+            $nameSuffix = $name === '' ? '' : ' ('.$name.')';
+            $event = $runState['status'] === 'Online' ? 'ONT_ONLINE' : 'ONT_OFFLINE';
+
+            return 'event='.$event.'; ONT '.$runState['ont_id'].$nameSuffix.' is '.$runState['status']
+                .' at GPON '.$runState['pon'];
+        }
+
+        $uniIdentity = $this->huaweiUniIdentityFromValues($values);
+        if ($uniIdentity !== null) {
+            $ontName = trim((string) $ontName);
+            $ontNameSuffix = $ontName === '' ? '' : ' ('.$ontName.')';
+            $isUp = $values[11] === 1;
+            $event = $isUp ? 'UNI_LINK_UP' : 'UNI_LINK_DOWN';
+            $state = $isUp ? 'up' : 'down';
+
+            return 'event='.$event.'; ONT UNI link '.$state.': ONT '.$uniIdentity['ont_id'].$ontNameSuffix
+                .' LAN '.$values[10].' (ETH) at GPON '.$uniIdentity['pon'];
+        }
+
+        if (
+            count($values) >= 13
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 3
+            && ($values[2] ?? null) === 2
+            && is_string($values[3] ?? null)
+            && filter_var($values[3], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && ($values[4] ?? null) === 239271941
+            && ($values[6] ?? null) === 234881030
+            && $this->isHuaweiTimestamp($values[8] ?? null)
+            && is_string($values[9] ?? null)
+            && preg_match('/\A[a-z0-9._-]{1,64}\z/i', $values[9])
+            && ($values[10] ?? null) === 3
+            && is_string($values[11] ?? null)
+            && filter_var($values[11], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && ($values[12] ?? null) === 2
+        ) {
+            return 'event=LOGIN_FAILED; Failed OLT login for user '
+                ."'".$values[9]."' from ".$values[11];
+        }
+
+        if (
+            count($values) >= 13
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 3
+            && ($values[2] ?? null) === 2
+            && is_string($values[3] ?? null)
+            && filter_var($values[3], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && $this->isHuaweiTimestamp($values[8] ?? null)
+            && is_string($values[9] ?? null)
+            && preg_match('/\A[a-z0-9._-]{1,64}\z/i', $values[9])
+            && ($values[10] ?? null) === 3
+            && is_int($values[11] ?? null)
+            && in_array($values[12] ?? null, [0, 1, 2], true)
+        ) {
+            $sourceIp = $this->decodeHuaweiIpv4($values[11]);
+            $sourceDescription = $sourceIp !== null ? ' from '.$sourceIp : ' (source IP unavailable)';
+
+            if ($values[12] === 0) {
+                return 'event=LOGOUT; OLT user '."'".$values[9]."' logged out".$sourceDescription;
+            }
+
+            $event = $values[12] === 1 ? 'LOGIN_SUCCESS' : 'LOGIN_FAILED';
+            $description = $values[12] === 1 ? 'Successful' : 'Failed';
+
+            return 'event='.$event.'; '.$description." OLT login for user '".$values[9]."'".$sourceDescription;
+        }
+
+        if (
+            count($values) >= 12
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 3
+            && ($values[2] ?? null) === 2
+            && ($values[4] ?? null) === 239271942
+            && ($values[6] ?? null) === 234881032
+            && $this->isHuaweiTimestamp($values[8] ?? null)
+            && ($values[9] ?? null) === '--'
+            && is_string($values[10] ?? null)
+            && filter_var($values[10], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && in_array($values[11] ?? null, [1, 2], true)
+        ) {
+            $protocol = $values[11] === 2 ? 'SSH' : 'Telnet';
+
+            return 'event=SSH_PROBE; '.$protocol.' pre-auth connection disconnected from '.$values[10];
+        }
+
+        if (
+            count($values) >= 10
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 7
+            && ($values[2] ?? null) === 3
+            && ($values[4] ?? null) === 766
+            && is_string($values[5] ?? null)
+            && preg_match('/\A[a-z0-9._-]{1,64}\z/i', $values[5])
+            && ($values[6] ?? null) === 3
+            && is_string($values[7] ?? null)
+            && filter_var($values[7], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && ($values[8] ?? null) === 1
+            && ($values[9] ?? null) === 0
+        ) {
+            return 'event=SSH_SESSION_OPEN; VTY/SSH terminal session opened for user '
+                ."'".$values[5]."' from ".$values[7];
+        }
+
+        if (
+            count($values) >= 7
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 7
+            && ($values[2] ?? null) === 3
+            && in_array($values[4] ?? null, [133, 134], true)
+            && is_int($values[5] ?? null)
+            && is_int($values[6] ?? null)
+        ) {
+            $started = $values[4] === 133;
+            $event = $started ? 'CONFIG_SAVE_STARTED' : 'CONFIG_SAVE_COMPLETED';
+            $description = $started ? 'started' : 'completed';
+
+            return 'event='.$event.'; Configuration file save '.$description.' on Frame '
+                .$values[5].', Slot '.$values[6];
+        }
+
+        if (
+            count($values) >= 5
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 7
+            && ($values[2] ?? null) === 3
+            && in_array($values[4] ?? null, [18, 34, 51], true)
+        ) {
+            return 'event=SYSTEM_STATE_CHANGE; Routine internal VRP configuration/SNMP state notification (code '
+                .$values[4].')';
+        }
+
+        return null;
+    }
+
+    /**
+     * @return array{pon: string, ont_id: int}|null
+     */
+    private function huaweiUniIdentityFromValues(array $values): ?array
+    {
+        $pon = $this->decodeHuaweiGponIfIndex($values[7] ?? '');
+        if (
+            count($values) < 12
+            || ($values[0] ?? null) !== 0
+            || ($values[1] ?? null) !== 4
+            || ($values[2] ?? null) !== 3
+            || ($values[4] ?? null) !== 400
+            || ($values[5] ?? null) !== 0
+            || ($values[6] ?? null) !== 2
+            || $pon === null
+            || ! is_int($values[8] ?? null)
+            || $values[8] < 0
+            || $values[8] > 254
+            || ($values[9] ?? null) !== 47
+            || ! is_int($values[10] ?? null)
+            || $values[10] < 1
+            || $values[10] > 254
+            || ! in_array($values[11] ?? null, [1, 2], true)
+        ) {
+            return null;
+        }
+
+        return [
+            'pon' => $pon,
+            'ont_id' => $values[8],
+        ];
+    }
+
+    /**
+     * @return array{pon: string, ont_id: int, status: 'Online'|'Offline', vendor?: string, model?: string, firmware_version?: string}|null
+     */
+    private function huaweiRunStateFromValues(array $values): ?array
+    {
+        $pon = $this->decodeHuaweiGponIfIndex($values[7] ?? '');
+        $hardwareDetails = $this->huaweiOnlineHardwareDetailsFromValues($values);
+        if (
+            $hardwareDetails !== null
+            && $pon !== null
+            && is_int($values[8] ?? null)
+            && $values[8] >= 0
+            && $values[8] <= 254
+        ) {
+            return array_merge([
+                'pon' => $pon,
+                'ont_id' => $values[8],
+                'status' => 'Online',
+            ], $hardwareDetails);
+        }
+
+        if (
+            count($values) < 10
+            || ($values[0] ?? null) !== 0
+            || ($values[1] ?? null) !== 4
+            || ($values[2] ?? null) !== 3
+            || ($values[4] ?? null) !== 355
+            || ($values[5] ?? null) !== 0
+            || ($values[6] ?? null) !== 2
+            || $pon === null
+            || ! is_int($values[8] ?? null)
+            || $values[8] < 0
+            || $values[8] > 254
+            || ! in_array($values[9] ?? null, [1, 2], true)
+        ) {
+            return null;
+        }
+
+        return [
+            'pon' => $pon,
+            'ont_id' => $values[8],
+            'status' => $values[9] === 1 ? 'Online' : 'Offline',
+        ];
+    }
+
+    /**
+     * @return array{vendor: string, model: string, firmware_version: string}|null
+     */
+    private function huaweiOnlineHardwareDetailsFromValues(array $values): ?array
+    {
+        if (
+            count($values) < 14
+            || ($values[0] ?? null) !== 0
+            || ($values[1] ?? null) !== 3
+            || ($values[2] ?? null) !== 3
+            || ($values[4] ?? null) !== 54
+            || ! is_int($values[11] ?? null)
+            || ! is_string($values[12] ?? null)
+            || ! is_string($values[13] ?? null)
+        ) {
+            return null;
+        }
+
+        $vendor = $this->decodeHuaweiVendor($values[11]);
+        $model = trim($values[12]);
+        $firmwareVersion = trim($values[13]);
+        if ($vendor === null || $model === '' || ! preg_match('/\AV\d/i', $firmwareVersion)) {
+            return null;
+        }
+
+        return [
+            'vendor' => $vendor,
+            'model' => $model,
+            'firmware_version' => $firmwareVersion,
+        ];
+    }
+
+    private function decodeHuaweiVendor(int $value): ?string
+    {
+        $vendor = pack('N', $value & 0xFFFFFFFF);
+
+        return preg_match('/\A[A-Z0-9]{4}\z/i', $vendor) === 1 ? $vendor : null;
+    }
+
+    private function decodeHuaweiIpv4(int $value): ?string
+    {
+        if ($value < 0 || $value > 0xFFFFFFFF) {
+            return null;
+        }
+
+        $octets = unpack('C4', pack('N', $value));
+
+        return $octets === false ? null : implode('.', array_values($octets));
+    }
+
+    private function isHuaweiTimestamp(mixed $value): bool
+    {
+        return is_string($value)
+            && preg_match('/\A\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z?\z/', $value) === 1;
+    }
+
+    private function trapName(string $trapOid): string
+    {
+        if ($trapOid === self::HUAWEI_MA5800_X2_OID) {
+            return 'Huawei MA5800-X2';
+        }
+
+        return [
+            '1.3.6.1.6.3.1.1.5.1' => 'coldStart',
+            '1.3.6.1.6.3.1.1.5.2' => 'warmStart',
+            '1.3.6.1.6.3.1.1.5.3' => 'linkDown',
+            '1.3.6.1.6.3.1.1.5.4' => 'linkUp',
+            '1.3.6.1.6.3.1.1.5.5' => 'authenticationFailure',
+            '1.3.6.1.6.3.1.1.5.6' => 'egpNeighborLoss',
+        ][$trapOid] ?? 'SNMPv2c trap';
+    }
+
+    private function classifyHuaweiEvent(string $readable): string
+    {
+        $readable = strtolower($readable);
+
+        return match (true) {
+            str_contains($readable, 'dying-gasp'), str_contains($readable, 'dying gasp') => 'DYING_GASP',
+            str_contains($readable, 'losi'), str_contains($readable, 'lobi') => 'ONT_LOSI',
+            str_contains($readable, 'optical power') => 'OPTICAL_LOW',
+            str_contains($readable, 'rogue') => 'ROGUE_ONT',
+            str_contains($readable, 'offline') => 'ONT_OFFLINE',
+            str_contains($readable, 'online') => 'ONT_ONLINE',
+            str_contains($readable, 'recovers') => 'RECOVERED',
+            default => 'SNMP_TRAP',
+        };
+    }
+
+    private function formatHuaweiPayloadValue(string|int $value): string
+    {
+        if (is_int($value)) {
+            $fsp = $this->decodeHuaweiGponIfIndex($value);
+            if ($fsp !== null) {
+                return $value.' [GPON '.$fsp.']';
+            }
+
+            $bytes = pack('N', $value & 0xFFFFFFFF);
+            if (preg_match('/\A[\x20-\x7E]{4}\z/', $bytes)) {
+                return $value.' ['.$bytes.']';
+            }
+        }
+
+        return (string) $value;
+    }
+
+    private function decodeHuaweiGponIfIndex(string|int $value): ?string
+    {
+        if (! is_int($value)) {
+            return null;
+        }
+
+        $unsigned = $value & 0xFFFFFFFF;
+        $slotTwoBase = 4194320384;
+        $offset = $unsigned - $slotTwoBase;
+        if ($offset < 0 || $offset > 15 * 256 || $offset % 256 !== 0) {
+            return null;
+        }
+
+        return '0/2/'.intdiv($offset, 256);
+    }
+
+    private function readExpected(string $data, int &$offset, int $expectedTag): string
+    {
+        [$tag, $value] = $this->readTlv($data, $offset);
+        if ($tag !== $expectedTag) {
+            throw new InvalidArgumentException('Unexpected SNMP field tag.');
+        }
+
+        return $value;
+    }
+
+    private function readTlv(string $data, int &$offset): array
+    {
+        $dataLength = strlen($data);
+        if ($offset + 2 > $dataLength) {
+            throw new InvalidArgumentException('Truncated SNMP BER field.');
+        }
+
+        $tag = ord($data[$offset++]);
+        $lengthByte = ord($data[$offset++]);
+        if (($lengthByte & 0x80) === 0) {
+            $length = $lengthByte;
+        } else {
+            $lengthOctets = $lengthByte & 0x7f;
+            if ($lengthOctets === 0 || $lengthOctets > 4 || $offset + $lengthOctets > $dataLength) {
+                throw new InvalidArgumentException('Invalid SNMP BER length.');
+            }
+            $length = 0;
+            for ($i = 0; $i < $lengthOctets; $i++) {
+                $length = ($length << 8) | ord($data[$offset++]);
+            }
+        }
+
+        if ($offset + $length > $dataLength) {
+            throw new InvalidArgumentException('SNMP BER field length exceeds the packet.');
+        }
+
+        $value = substr($data, $offset, $length);
+        $offset += $length;
+
+        return [$tag, $value];
+    }
+
+    private function decodeInteger(string $bytes): int
+    {
+        if ($bytes === '' || strlen($bytes) > 4) {
+            throw new InvalidArgumentException('Invalid SNMP integer.');
+        }
+
+        $value = 0;
+        foreach (unpack('C*', $bytes) as $byte) {
+            $value = ($value << 8) | $byte;
+        }
+        if ((ord($bytes[0]) & 0x80) !== 0) {
+            $value -= 1 << (strlen($bytes) * 8);
+        }
+
+        return $value;
+    }
+
+    private function decodeUnsigned(string $bytes): int|string
+    {
+        if ($bytes === '') {
+            throw new InvalidArgumentException('Invalid SNMP unsigned integer.');
+        }
+        if (strlen($bytes) > 8) {
+            throw new InvalidArgumentException('Invalid SNMP unsigned integer.');
+        }
+        if (strlen($bytes) === 8 && (ord($bytes[0]) & 0x80) !== 0) {
+            return '0x'.bin2hex($bytes);
+        }
+
+        $value = 0;
+        foreach (unpack('C*', $bytes) ?: [] as $byte) {
+            $value = ($value << 8) | $byte;
+        }
+
+        return $value;
+    }
+
+    private function decodeIpAddress(string $bytes): string
+    {
+        if (strlen($bytes) !== 4) {
+            throw new InvalidArgumentException('Invalid SNMP IPv4 address.');
+        }
+
+        return implode('.', array_values(unpack('C4', $bytes)));
+    }
+
+    private function decodeOid(string $bytes): string
+    {
+        if ($bytes === '') {
+            throw new InvalidArgumentException('Empty SNMP OID.');
+        }
+
+        $subidentifiers = [];
+        $value = 0;
+        $subidentifierLength = 0;
+        foreach (unpack('C*', $bytes) as $byte) {
+            if (++$subidentifierLength > 5) {
+                throw new InvalidArgumentException('SNMP OID arc is too large.');
+            }
+            $value = ($value << 7) | ($byte & 0x7f);
+            if (($byte & 0x80) === 0) {
+                $subidentifiers[] = $value;
+                $value = 0;
+                $subidentifierLength = 0;
+            }
+        }
+        if (($byte & 0x80) !== 0 || $subidentifiers === []) {
+            throw new InvalidArgumentException('Malformed SNMP OID.');
+        }
+
+        $first = array_shift($subidentifiers);
+        $arcs = $first < 40
+            ? [0, $first]
+            : ($first < 80 ? [1, $first - 40] : [2, $first - 80]);
+
+        return implode('.', array_merge($arcs, $subidentifiers));
+    }
+}

@@ -102,9 +102,19 @@ return [
     ],
     'syslog' => [
         'host' => env('HUAWEI_OLT_SYSLOG_HOST', '0.0.0.0'),
-        'port' => (int) env('HUAWEI_OLT_SYSLOG_PORT', 5514),
+        'port' => (int) env('HUAWEI_OLT_SYSLOG_PORT', 514),
         'path' => storage_path('logs/huawei-olt-syslog.log'),
         'max_lines' => (int) env('HUAWEI_OLT_SYSLOG_MAX_LINES', 2000),
         'dashboard_limit' => (int) env('HUAWEI_OLT_SYSLOG_DASHBOARD_LIMIT', 15),
+        'sources' => [
+            'tplink_ip' => env('TPLINK_OLT_SYSLOG_SOURCE_IP', '192.168.1.40'),
+            'huawei_ip' => env('HUAWEI_OLT_SYSLOG_SOURCE_IP', '192.168.1.50'),
+        ],
+    ],
+    'traps' => [
+        'host' => env('HUAWEI_OLT_SNMP_TRAP_HOST', '0.0.0.0'),
+        'port' => (int) env('HUAWEI_OLT_SNMP_TRAP_PORT', 162),
+        'path' => storage_path('logs/huawei-olt-snmp-traps.log'),
+        'max_lines' => (int) env('HUAWEI_OLT_SNMP_TRAP_MAX_LINES', 2000),
     ],
 ];

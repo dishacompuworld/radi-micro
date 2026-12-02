@@ -17,6 +17,7 @@ use App\Http\Controllers\Auth\RoleController;
 use App\Http\Controllers\Auth\UserController;
 use App\Http\Controllers\LogController;
 use App\Http\Controllers\OltLogController;
+use App\Http\Controllers\HuaweiOltLogController;
 use App\Http\Controllers\AlertMessageController;
 use App\Http\Controllers\HuwaieSnmpController;
 use App\Http\Controllers\SettingController;
@@ -165,6 +166,18 @@ Route::middleware('auth')->group(function () {
     Route::get('rebootont', [FetchSNMP::class, 'rebootont'])->name('reboot.ont');
 
     Route::get('huwaiedashboard', [HuwaieSnmpController::class, 'index'])->name('huwaie.dashboard');
+    Route::get('huwaiedashboard/logs', [HuaweiOltLogController::class, 'index'])
+        ->name('huwaie.logs');
+    Route::get('huwaiedashboard/logs/recent', [HuaweiOltLogController::class, 'recent'])
+        ->name('huwaie.logs.recent');
+    Route::post('huwaiedashboard/logs/clear', [HuaweiOltLogController::class, 'clearLogs'])
+        ->name('huwaie.logs.clear');
+    Route::get('huwaiedashboard/logs/traps/status', [HuaweiOltLogController::class, 'trapStatus'])
+        ->name('huwaie.logs.traps.status');
+    Route::post('huwaiedashboard/logs/traps/start', [HuaweiOltLogController::class, 'startTrapListener'])
+        ->name('huwaie.logs.traps.start');
+    Route::post('huwaiedashboard/logs/traps/stop', [HuaweiOltLogController::class, 'stopTrapListener'])
+        ->name('huwaie.logs.traps.stop');
     Route::get('huwaiedashboard/kpis', [HuwaieSnmpController::class, 'refreshDashboardKpis'])
         ->name('huwaie.dashboard.kpis');
     Route::get('huwaiedashboard/discovered-onts', [HuwaieSnmpController::class, 'refreshDashboardDiscovery'])

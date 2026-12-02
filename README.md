@@ -73,4 +73,48 @@ Set `HUAWEI_OLT_ACCESS_TECHNOLOGY=EPON` for an EPON deployment. The PHP SNMP ext
 
 Service-port edits and deletes use the separate `HUAWEI_OLT_SNMP_WRITE_COMMUNITY`; do not reuse the read-only community unless the OLT is explicitly configured that way. Since this OLT rejects in-place VLAN/user-VLAN SETs and SNMP row creation, edits delete the existing row via SNMP, update the ONT line/service profile IDs from the selected template via CLI, and recreate the service port through the proven CLI command. Single-VLAN profiles determine the VLAN automatically; trunk edits retain the existing service VLAN. When adding service ports, Automatic numbering lets the OLT assign IDs; Manual numbering accepts an unused starting ID, and a trunk profile uses that ID plus the next three consecutive IDs. This may interrupt other services on the ONT, uses the OLT's traffic defaults, and does not preserve the old description. The submitted service-port ID must match the selected PON and ONT for edit/delete operations. Configure the write community only in the server environment, not in source control or chat.
 
-SNMP polling does not retrieve the OLT's historical event log. To show recent device events, configure the OLT to send syslog to the application server's UDP port (`HUAWEI_OLT_SYSLOG_PORT`, default `5514`) and run `php artisan huawei-olt:listen` as a supervised long-running process. Allow that UDP port through the server firewall. Received messages are kept in `storage/logs/huawei-olt-syslog.log`.
+SNMP polling does not retrieve the OLT's historical event log. The Logs page can display existing syslog records from `storage/logs/huawei-olt-syslog.log`; set `TPLINK_OLT_SYSLOG_SOURCE_IP` and `HUAWEI_OLT_SYSLOG_SOURCE_IP` to your OLT sender addresses (defaults: `192.168.1.40` and `192.168.1.50`). This page no longer manages an NSSM syslog service on UDP 514. It labels entries by sender IP and supports text/source and Critical, Errors, Warnings, Success, Informational, and combined Success + Critical filters, with pagination.
+
+On the MA5800-X2, `syslog ?` lists local syslog controls, not a remote destination. The remote receiver uses `loghost`:
+
+```text
+loghost add <SERVER_IP> <LOGHOST_NAME>
+loghost activate name <LOGHOST_NAME>
+```
+
+Your CLI help shows options for facility, severity, transport, and VPN instance, but no destination-port option. The OLT therefore uses its default syslog port, UDP 514; leave the optional `transport tcp` setting unset because this app receives UDP. Add and activate the receiver with the commands below, replacing the server IP and loghost name:
+
+```text
+loghost add <SERVER_IP> <LOGHOST_NAME>
+loghost activate name <LOGHOST_NAME>
+```
+
+The Logs page continues to show existing syslog records from the configured log file. It no longer provides controls for an NSSM service on UDP 514; only the separate UDP 162 SNMP trap service has page controls.
+
+### Huawei SNMP traps
+
+SNMP traps are separate from syslog; the application does not convert syslog messages into traps. The OLT must send native notifications to the server. Configure `HUAWEI_OLT_SNMP_TRAP_HOST=0.0.0.0` and `HUAWEI_OLT_SNMP_TRAP_PORT=162` only if you need to override the defaults. The receiver currently decodes SNMPv1 and SNMPv2c traps. Current MA5800-X2 packets use the model OID `1.3.6.1.4.1.2011.2.317` as the trap OID and repeat it for vendor payload fields. The decoder recognizes observed ONT online/offline, UNI Ethernet link, login/logout, SSH probe, and configuration-save payloads. UNI and ONT events include the matching Huawei ONT database description when present. Duplicate VTY session traps are omitted in favor of their corresponding login/logout audit events. When an ONT online hardware report (`5=54`) arrives, its vendor, model, and trimmed firmware version are synced into the Huawei ONT inventory; run `php artisan migrate` to add these inventory columns. Selected routine state notifications are labeled informationally, and unrecognized payloads retain ordered fields rather than guessed meanings. The decoder also labels GPON slot 2 interface indexes using a [community mapping table](https://github.com/alexlansovich/gpon/blob/846714053ddf84b218f0ce71c84e8c3aa5c9967a/install/gpon_git.sql) and renders 32-bit integers that contain four printable ASCII bytes. Huawei login audit and pre-authentication failure events include decoded client IP addresses. The model OID identifies the MA5800-X2, not a particular alarm; a MIB matching the OLT software is required to decode other vendor fields.
+
+Install the separate receiver service from an elevated PowerShell prompt:
+
+```powershell
+.\tools\install-huawei-olt-snmp-trap-service.ps1
+```
+
+The service is named `RadiHuaweiOltSnmpTrap`, writes received traps to `storage/logs/huawei-olt-snmp-traps.log`, and has separate start/stop controls on Huawei OLT → Logs. Allow inbound UDP 162 from the OLT management address only. For example, from elevated PowerShell, replace the placeholder with the OLT's source IP:
+
+```powershell
+New-NetFirewallRule -DisplayName "Huawei OLT SNMP Traps UDP 162" -Direction Inbound -Protocol UDP -LocalPort 162 -RemoteAddress <OLT_MANAGEMENT_IP> -Action Allow
+```
+
+The following MA5800 example configures SNMPv2c traps to the application server. Replace both IPs and the community placeholder. SNMPv2c sends the community in clear text, so use a dedicated community and restrict the network/firewall accordingly. These forms follow a [MA5800-X15 setup example](https://www.thunder-link.com/how-to-add-huawei-olt-on-u2000-nms/) and can vary by software release; confirm each branch with the MA5800-X2 CLI's `?` help before applying:
+
+```text
+snmp-agent sys-info version v2c
+snmp-agent target-host trap-hostname RadiLogs address <SERVER_IP> udp-port 162 trap-paramsname RadiTrap
+snmp-agent target-host trap-paramsname RadiTrap v2c securityname <TRAP_COMMUNITY>
+snmp-agent trap enable standard
+save
+```
+
+If traps need a specific source interface, first check `snmp-agent trap source ?` and configure the interface used to route to the server. Do not remove the existing `loghost` configuration; syslog on UDP 514 and SNMP traps on UDP 162 can run side by side if both receivers are enabled. Verify the destination and trap-enable configuration with the matching `display snmp-agent` commands supported by your release.

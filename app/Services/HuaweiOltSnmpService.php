@@ -222,7 +222,7 @@ class HuaweiOltSnmpService
                     $this->tableValue($rxPowers, $oids['rx_power'], $suffix)
                 ),
                 'last_down_cause' => $technology === 'GPON'
-                    ? $this->integerValue($this->tableValue(
+                    ? $this->lastDownCauseValue($this->tableValue(
                         $lastDownCauses,
                         self::GPON_ONT_LAST_DOWN_CAUSE_OID,
                         $suffix,
@@ -394,7 +394,7 @@ class HuaweiOltSnmpService
             },
             'rx_power' => $this->formatRxPower($rxPower),
             'last_activity' => $this->formatDateAndTime($lastUpTime),
-            'last_down_cause' => $this->integerValue($lastDownCause),
+            'last_down_cause' => $this->lastDownCauseValue($lastDownCause),
         ];
     }
 
@@ -1138,6 +1138,13 @@ class HuaweiOltSnmpService
         $value = $this->stringValue($value);
 
         return preg_match('/^-?\d+/', $value, $matches) === 1 ? (int) $matches[0] : null;
+    }
+
+    private function lastDownCauseValue(mixed $value): ?int
+    {
+        $cause = $this->integerValue($value);
+
+        return $cause !== null && $cause >= 0 ? $cause : null;
     }
 
     private function formatUptime(string $value): string

@@ -20,7 +20,7 @@ class HuaweiOltSyslogListener extends Command
         }
 
         $host = (string) config('huawei_olt.syslog.host', '0.0.0.0');
-        $port = (int) config('huawei_olt.syslog.port', 5514);
+        $port = (int) config('huawei_olt.syslog.port', 514);
         if ($port < 1 || $port > 65535) {
             $this->error('HUAWEI_OLT_SYSLOG_PORT must be between 1 and 65535.');
 
