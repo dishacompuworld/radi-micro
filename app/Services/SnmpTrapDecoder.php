@@ -86,7 +86,7 @@ class SnmpTrapDecoder
     }
 
     /**
-     * @return array{pon: string, ont_id: int, status: 'Online'|'Offline', vendor?: string, model?: string, firmware_version?: string}|null
+     * @return array{pon: string, ont_id: int, status: 'Online'|'Offline', vendor?: string, model?: string, firmware_version?: string, hardware_version?: string, product_type?: string}|null
      */
     public function huaweiRunState(string $trapOid, array $varbinds): ?array
     {
@@ -140,7 +140,10 @@ class SnmpTrapDecoder
             && ($values[6] ?? null) === 3
             && is_string($values[7] ?? null)
             && filter_var($values[7], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false
-            && in_array([$values[8] ?? null, $values[9] ?? null], [[1, 0], [0, 1]], true);
+            && in_array($values[8] ?? null, [0, 1], true)
+            && is_int($values[9] ?? null)
+            && $values[9] >= 0
+            && $values[9] <= 255;
     }
 
     private function decodeV2Trap(string $pdu): array
@@ -348,6 +351,73 @@ class SnmpTrapDecoder
     private function formatKnownHuaweiEvent(array $details, ?string $ontName = null): ?string
     {
         $values = array_column($details, 'value');
+
+        if (
+            count($values) >= 15
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 3
+            && ($values[2] ?? null) === 2
+            && is_string($values[3] ?? null)
+            && filter_var($values[3], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && ($values[4] ?? null) === 809697282
+            && ($values[6] ?? null) === 805306382
+            && is_int($values[7] ?? null)
+            && $this->isHuaweiTimestamp($values[8] ?? null)
+            && is_int($values[9] ?? null)
+            && is_int($values[10] ?? null)
+            && is_int($values[11] ?? null)
+            && $values[11] >= 0
+            && is_int($values[12] ?? null)
+            && is_string($values[13] ?? null)
+            && filter_var($values[13], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && is_string($values[14] ?? null)
+            && preg_match(
+                '/\A(?<model>[A-Za-z0-9-]+)_'.preg_quote((string) $values[9], '/')
+                    .'_'.preg_quote((string) $values[10], '/').'\z/',
+                $values[14],
+                $boardMatch,
+            ) === 1
+        ) {
+            return 'event=ETHERNET_UPLINK_WARNING; Ethernet/uplink warning at Frame '.$values[9]
+                .', Slot '.$values[10].', Port '.$values[11].' (sub-event '.$values[12]
+                .'; peer IP '.$values[13].'; board '.$boardMatch['model'].')';
+        }
+
+        $boardModelIndex = is_string($values[14] ?? null) ? 14 : 15;
+        $boardAlarmType = [$values[4] ?? null, $values[6] ?? null];
+        if (
+            count($values) >= 15
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 2
+            && ($values[2] ?? null) === 2
+            && in_array($boardAlarmType, [[186687498, 184549386], [186687500, 184549447]], true)
+            && is_string($values[3] ?? null)
+            && filter_var($values[3], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && $this->isHuaweiTimestamp($values[8] ?? null)
+            && is_int($values[9] ?? null)
+            && $values[9] >= 0
+            && is_int($values[10] ?? null)
+            && $values[10] >= 0
+            && is_int($values[11] ?? null)
+            && $values[11] === -1
+            && is_int($values[12] ?? null)
+            && is_int($values[13] ?? null)
+            && ($boardModelIndex === 14 || (is_int($values[14] ?? null) && count($values) >= 16))
+            && is_string($values[$boardModelIndex] ?? null)
+            && preg_match(
+                '/\A(?<model>[A-Za-z0-9-]+)_'.preg_quote((string) $values[9], '/')
+                    .'_'.preg_quote((string) $values[10], '/').'\z/',
+                $values[$boardModelIndex],
+                $boardMatch,
+            ) === 1
+        ) {
+            $state = $values[13] === 1 ? 'active' : 'state '.$values[13];
+            $diagnostic = $boardModelIndex === 15 ? '; diagnostic '.$values[14] : '';
+
+            return 'event=BOARD_HARDWARE_ALARM; Board hardware alarm: '.$boardMatch['model']
+                .' in Frame '.$values[9].', Slot '.$values[10].' (cause '.$values[12]
+                .$diagnostic.', '.$state.')';
+        }
 
         if (
             count($values) >= 14
@@ -601,12 +671,19 @@ class SnmpTrapDecoder
             && in_array($values[10] ?? null, [3, 6], true)
             && is_string($values[11] ?? null)
             && filter_var($values[11], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
-            && ($values[12] ?? null) === 2
+            && in_array($values[12] ?? null, [1, 2], true)
         ) {
-            $channel = $values[10] === 6 ? ' via NMS/Web Management' : '';
+            $channel = match ($values[10]) {
+                3 => ' via SSH/VTY CLI',
+                6 => ' via NMS/Web Management',
+            };
+            if ($values[12] === 1) {
+                return 'event=LOGIN_SUCCESS; Successful OLT login for user '
+                    ."'".$values[9]."'".$channel.' from '.$values[11];
+            }
 
             return 'event=LOGIN_FAILED; Failed OLT login for user '
-                ."'".$values[9]."'".$channel.' from '.$values[11];
+                ."'".$values[9]."'".($values[10] === 6 ? $channel : '').' from '.$values[11];
         }
 
         if (
@@ -644,12 +721,20 @@ class SnmpTrapDecoder
             && ($values[4] ?? null) === 239271942
             && ($values[6] ?? null) === 234881032
             && $this->isHuaweiTimestamp($values[8] ?? null)
-            && ($values[9] ?? null) === '--'
+            && is_string($values[9] ?? null)
+            && (
+                $values[9] === '--'
+                || preg_match('/\A[a-z0-9._-]{1,64}\z/i', $values[9]) === 1
+            )
             && is_string($values[10] ?? null)
             && filter_var($values[10], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
             && in_array($values[11] ?? null, [1, 2], true)
         ) {
             $protocol = $values[11] === 2 ? 'SSH' : 'Telnet';
+            if ($values[9] !== '--') {
+                return 'event=SSH_PROBE; '.$protocol.' session aborted for user '
+                    ."'".$values[9]."' (reported source IP ".$values[10].')';
+            }
 
             return 'event=SSH_PROBE; '.$protocol.' pre-auth connection disconnected from '.$values[10];
         }
@@ -737,7 +822,7 @@ class SnmpTrapDecoder
     }
 
     /**
-     * @return array{pon: string, ont_id: int, status: 'Online'|'Offline', vendor?: string, model?: string, firmware_version?: string}|null
+     * @return array{pon: string, ont_id: int, status: 'Online'|'Offline', vendor?: string, model?: string, firmware_version?: string, hardware_version?: string, product_type?: string}|null
      */
     private function huaweiRunStateFromValues(array $values): ?array
     {
@@ -782,7 +867,7 @@ class SnmpTrapDecoder
     }
 
     /**
-     * @return array{vendor: string, model: string, firmware_version: string}|null
+     * @return array{vendor: string, model: string, firmware_version: string, hardware_version?: string, product_type?: string}|null
      */
     private function huaweiOnlineHardwareDetailsFromValues(array $values): ?array
     {
@@ -809,15 +894,27 @@ class SnmpTrapDecoder
             return null;
         }
 
-        return [
+        $hardwareDetails = [
             'vendor' => $vendor,
             'model' => $model,
             'firmware_version' => $firmwareVersion,
         ];
+        foreach ([18 => 'hardware_version', 22 => 'product_type'] as $index => $field) {
+            $value = trim((string) ($values[$index] ?? ''));
+            if ($value !== '') {
+                $hardwareDetails[$field] = $value;
+            }
+        }
+
+        return $hardwareDetails;
     }
 
     private function decodeHuaweiVendor(int $value): ?string
     {
+        if ($value === 2011) {
+            return 'Huawei';
+        }
+
         $vendor = pack('N', $value & 0xFFFFFFFF);
 
         return preg_match('/\A[A-Z0-9]{4}\z/i', $vendor) === 1 ? $vendor : null;

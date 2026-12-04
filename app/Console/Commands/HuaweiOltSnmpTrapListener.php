@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\HuaweiOnt;
+use App\Models\Setting;
 use App\Services\SnmpTrapDecoder;
 use Illuminate\Console\Command;
 use InvalidArgumentException;
@@ -84,7 +85,7 @@ class HuaweiOltSnmpTrapListener extends Command
                             'last_activity' => now()->toDateTimeString(),
                             'updated_at' => now(),
                         ];
-                        foreach (['vendor', 'model', 'firmware_version'] as $field) {
+                        foreach (['vendor', 'model', 'firmware_version', 'hardware_version', 'product_type'] as $field) {
                             if (isset($runState[$field])) {
                                 $attributes[$field] = $runState[$field];
                             }
@@ -128,18 +129,21 @@ class HuaweiOltSnmpTrapListener extends Command
             throw new RuntimeException("Unable to write Huawei SNMP trap file: {$path}");
         }
 
-        $maxLines = max(1, (int) config('huawei_olt.traps.max_lines', 2000));
-        if (! is_file($path) || filesize($path) < 5 * 1024 * 1024) {
+        $storedLimit = Setting::where('key', 'huawei_olt_log_limit')->value('value');
+        $maxLines = max(1, is_numeric($storedLimit)
+            ? (int) $storedLimit
+            : (int) config('huawei_olt.traps.max_lines', 2000));
+        $lines = file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        if ($lines === false) {
+            throw new RuntimeException("Unable to read Huawei SNMP trap file for row limit: {$path}");
+        }
+
+        if (count($lines) <= $maxLines) {
             return;
         }
 
-        $lines = file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-        if ($lines === false) {
-            throw new RuntimeException("Unable to read Huawei SNMP trap file for rotation: {$path}");
-        }
-
         if (file_put_contents($path, implode(PHP_EOL, array_slice($lines, -$maxLines)).PHP_EOL, LOCK_EX) === false) {
-            throw new RuntimeException("Unable to rotate Huawei SNMP trap file: {$path}");
+            throw new RuntimeException("Unable to enforce Huawei SNMP trap row limit: {$path}");
         }
     }
 }

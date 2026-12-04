@@ -218,6 +218,14 @@ class SnmpTrapDecoderTest extends TestCase
             0, 3, 3, '192.168.1.50', 54, 0, 1, -100644352, 8, 0, 0, 1095517004,
             'NOCLEICODEG2425GA', '3FE49362IJHK51', 3, -1, 1, 1, '', 2, '', '', '',
         ]));
+        $huaweiMessage = $decoder->formatTrapMessage('SNMPv2c', $vendorOid, $this->huaweiVarbinds([
+            0, 3, 3, '192.168.1.50', 54, 0, 1, -100646656, 8, 1, 0, 2011,
+            'DM-4131-DMV', 'V3R017C10S103', 2, -1, 1, 1, '1.3.0.0', '2', '', '00000000', 'COMMON',
+        ]));
+        $huaweiIdentity = $decoder->huaweiRunState($vendorOid, $this->huaweiVarbinds([
+            0, 3, 3, '192.168.1.50', 54, 0, 1, -100646656, 8, 1, 0, 2011,
+            'DM-4131-DMV', 'V3R017C10S103', 2, -1, 1, 1, '1.3.0.0', '2', '', '00000000', 'COMMON',
+        ]));
         $syGponMessage = $decoder->formatTrapMessage('SNMPv2c', $vendorOid, $this->huaweiVarbinds([
             0, 3, 3, '192.168.1.50', 54, 0, 1, -100644352, 13, 0, 0, 2018529102,
             'SY-GPON-1000-2WDONT', 'V3.1.13', 2, -1, 1, 1, '', 2, '', '', '',
@@ -271,6 +279,23 @@ class SnmpTrapDecoderTest extends TestCase
                 'firmware_version' => '3FE49362IJHK51',
             ],
             $nokiaIdentity
+        );
+        $this->assertSame(
+            'event=ONT_ONLINE; ONT Online: DM-4131-DMV recovered at 0/2/1 ONT-ID 8',
+            $huaweiMessage
+        );
+        $this->assertSame(
+            [
+                'pon' => '0/2/1',
+                'ont_id' => 8,
+                'status' => 'Online',
+                'vendor' => 'Huawei',
+                'model' => 'DM-4131-DMV',
+                'firmware_version' => 'V3R017C10S103',
+                'hardware_version' => '1.3.0.0',
+                'product_type' => 'COMMON',
+            ],
+            $huaweiIdentity
         );
         $this->assertSame(
             'event=ONT_ONLINE; ONT Online: SY-GPON-1000-2WDONT recovered at 0/2/10 ONT-ID 13',
@@ -328,6 +353,41 @@ class SnmpTrapDecoderTest extends TestCase
         $this->assertSame(
             'event=OPTICAL_LOW_CLEARED; Optical signal level recovered: ONT 21 (VijayKumbharAliONU) at GPON 0/2/4',
             $cleared
+        );
+    }
+
+    public function test_it_formats_huawei_board_hardware_alarm(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 2, 2, '192.168.1.50', 186687498, 23287, 184549386, 10,
+            '2026-12-03 03:16:01Z', 0, 3, -1, 14, 1, 'H901MPSG_0_3',
+        ]);
+        $subsystemMessage = $this->formatHuaweiPayload([
+            0, 2, 2, '192.168.1.50', 186687500, 23288, 184549447, 10,
+            '2026-12-03 03:16:32Z', 0, 3, -1, 14, 1, 6561510, 'H901MPSG_0_3',
+        ]);
+
+        $this->assertSame(
+            'event=BOARD_HARDWARE_ALARM; Board hardware alarm: H901MPSG in Frame 0, Slot 3 (cause 14, active)',
+            $message
+        );
+        $this->assertSame(
+            'event=BOARD_HARDWARE_ALARM; Board hardware alarm: H901MPSG in Frame 0, Slot 3 (cause 14; diagnostic 6561510, active)',
+            $subsystemMessage
+        );
+    }
+
+    public function test_it_formats_huawei_ethernet_uplink_warning(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 3, 2, '192.168.1.50', 809697282, 27668, 805306382, 10,
+            '2026-12-03 20:49:01Z', 0, 3, 4, 67, '183.87.185.138', 'H901MPSG_0_3',
+        ]);
+
+        $this->assertSame(
+            'event=ETHERNET_UPLINK_WARNING; Ethernet/uplink warning at Frame 0, Slot 3, Port 4'
+                .' (sub-event 67; peer IP 183.87.185.138; board H901MPSG)',
+            $message
         );
     }
 
@@ -414,6 +474,19 @@ class SnmpTrapDecoderTest extends TestCase
         );
     }
 
+    public function test_it_formats_huawei_ssh_authentication_success_with_username_and_ip(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 3, 2, '192.168.1.50', 239271941, 23150, 234881030, 10,
+            '2026-12-02 20:08:42Z', 'root', 3, '103.195.236.171', 1,
+        ]);
+
+        $this->assertSame(
+            "event=LOGIN_SUCCESS; Successful OLT login for user 'root' via SSH/VTY CLI from 103.195.236.171",
+            $message
+        );
+    }
+
     public function test_it_formats_huawei_nms_authentication_failure_with_username_and_ip(): void
     {
         $message = $this->formatHuaweiPayload([
@@ -445,6 +518,19 @@ class SnmpTrapDecoderTest extends TestCase
         $this->assertSame(
             'event=SSH_PROBE; Telnet pre-auth connection disconnected from 138.226.239.234',
             $telnet
+        );
+    }
+
+    public function test_it_formats_huawei_telnet_session_abort_with_username_and_reported_ip(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 3, 2, '192.168.1.50', 239271942, 23142, 234881032, 10,
+            '2026-12-02 19:57:28Z', 'root', '0.0.0.0', 1,
+        ]);
+
+        $this->assertSame(
+            "event=SSH_PROBE; Telnet session aborted for user 'root' (reported source IP 0.0.0.0)",
+            $message
         );
     }
 
@@ -493,10 +579,14 @@ class SnmpTrapDecoderTest extends TestCase
         $closed = $this->huaweiVarbinds([
             0, 7, 3, '183.87.185.142', 766, 'rajesh', 3, '103.49.242.196', 0, 1,
         ]);
+        $closedOnVtyTwo = $this->huaweiVarbinds([
+            0, 7, 3, '192.168.1.50', 766, 'rajesh', 3, '183.87.185.138', 0, 2,
+        ]);
         $configSave = $this->huaweiVarbinds([0, 7, 3, '183.87.185.142', 134, 0, 3, 0]);
 
         $this->assertTrue($decoder->isDuplicateVtySessionTrap($vendorOid, $opened));
         $this->assertTrue($decoder->isDuplicateVtySessionTrap($vendorOid, $closed));
+        $this->assertTrue($decoder->isDuplicateVtySessionTrap($vendorOid, $closedOnVtyTwo));
         $this->assertFalse($decoder->isDuplicateVtySessionTrap($vendorOid, $configSave));
         $this->assertFalse($decoder->isDuplicateVtySessionTrap('1.2.3', $opened));
     }

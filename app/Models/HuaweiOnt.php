@@ -15,6 +15,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
     'vendor',
     'model',
     'firmware_version',
+    'hardware_version',
+    'product_type',
     'status',
     'rx_power',
     'last_activity',

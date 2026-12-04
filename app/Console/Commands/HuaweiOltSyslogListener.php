@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Models\Setting;
 use Illuminate\Console\Command;
 use RuntimeException;
 
@@ -89,19 +90,22 @@ class HuaweiOltSyslogListener extends Command
             throw new RuntimeException("Unable to write Huawei syslog file: {$path}");
         }
 
-        $maxLines = max(1, (int) config('huawei_olt.syslog.max_lines', 2000));
-        if (filesize($path) < 5 * 1024 * 1024) {
-            return;
-        }
-
+        $storedLimit = Setting::where('key', 'huawei_olt_log_limit')->value('value');
+        $maxLines = max(1, is_numeric($storedLimit)
+            ? (int) $storedLimit
+            : (int) config('huawei_olt.syslog.max_lines', 2000));
         $lines = file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
         if ($lines === false) {
-            throw new RuntimeException("Unable to read Huawei syslog file for rotation: {$path}");
+            throw new RuntimeException("Unable to read Huawei syslog file for row limit: {$path}");
+        }
+
+        if (count($lines) <= $maxLines) {
+            return;
         }
 
         $recentLines = array_slice($lines, -$maxLines);
         if (file_put_contents($path, implode(PHP_EOL, $recentLines).PHP_EOL, LOCK_EX) === false) {
-            throw new RuntimeException("Unable to rotate Huawei syslog file: {$path}");
+            throw new RuntimeException("Unable to enforce Huawei syslog row limit: {$path}");
         }
     }
 }

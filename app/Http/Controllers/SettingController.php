@@ -42,6 +42,10 @@ class SettingController extends Controller
             'snmp_oid_status' => $this->getSettingValue('snmp_oid_status'),
             'olt_snmp_enabled' => Setting::where('key', 'olt_snmp_enabled')->value('value') ?: '0',
             'olt_log_limit' => $this->getSettingValue('olt_log_limit', '5000'),
+            'huawei_olt_log_limit' => $this->getSettingValue(
+                'huawei_olt_log_limit',
+                (string) config('huawei_olt.syslog.max_lines', 2000)
+            ),
             'radius_login' => $this->getSettingValue('radius_login'),
             'radius_password' => $this->getSettingValue('radius_password'),
             'prtg_url' => $this->getSettingValue('prtg_url'),
@@ -96,6 +100,7 @@ class SettingController extends Controller
             'snmp_oid_regist' => 'nullable|string|max:255',
             'snmp_oid_status' => 'nullable|string|max:255',
             'olt_log_limit' => 'nullable|integer|min:1|max:100000',
+            'huawei_olt_log_limit' => 'nullable|integer|min:1|max:100000',
             'radius_login' => 'nullable|string|max:255',
             'radius_password' => 'nullable|string|max:255',
             'prtg_url' => 'nullable|url|max:255',
@@ -200,6 +205,7 @@ class SettingController extends Controller
             'snmp_oid_status' => ['group' => 'olt'],
             'olt_snmp_enabled' => ['group' => 'olt'],
             'olt_log_limit' => ['group' => 'olt'],
+            'huawei_olt_log_limit' => ['group' => 'huawei_olt'],
             'radius_login' => ['group' => 'radius'],
             'radius_password' => ['group' => 'radius'],
             'prtg_url' => ['group' => 'prtg'],

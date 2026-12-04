@@ -33,6 +33,9 @@
                     <button class="nav-link" type="button" data-bs-toggle="tab" data-bs-target="#settings-olt" aria-selected="false">OLT</button>
                 </li>
                 <li class="nav-item flex-fill text-center" role="presentation">
+                    <button class="nav-link" type="button" data-bs-toggle="tab" data-bs-target="#settings-huawei-olt" aria-selected="false">Huawei OLT</button>
+                </li>
+                <li class="nav-item flex-fill text-center" role="presentation">
                     <button class="nav-link" type="button" data-bs-toggle="tab" data-bs-target="#settings-radius" aria-selected="false">Radius</button>
                 </li>
                 <li class="nav-item flex-fill text-center" role="presentation">
@@ -105,6 +108,25 @@
                         </div>
                         <div class="mt-4 d-flex justify-content-end">
                             <button type="submit" class="btn btn-primary">Save OLT</button>
+                        </div>
+                    </form>
+                </div>
+
+                <div class="tab-pane fade" id="settings-huawei-olt" role="tabpanel">
+                    <form action="{{ route('settings.update') }}" method="POST">
+                        @csrf
+                        <div class="row g-3">
+                            <div class="col-md-4">
+                                <label for="huawei_olt_log_limit" class="form-label">Maximum log rows per file</label>
+                                <input type="number" min="1" max="100000" class="form-control @error('huawei_olt_log_limit') is-invalid @enderror" id="huawei_olt_log_limit" name="huawei_olt_log_limit" value="{{ old('huawei_olt_log_limit', $settings['huawei_olt_log_limit']) }}">
+                                @error('huawei_olt_log_limit')
+                                    <div class="invalid-feedback">{{ $message }}</div>
+                                @enderror
+                                <small class="form-text text-muted">Applies to Huawei syslog and SNMP trap log files.</small>
+                            </div>
+                        </div>
+                        <div class="mt-4 d-flex justify-content-end">
+                            <button type="submit" class="btn btn-primary">Save Huawei OLT</button>
                         </div>
                     </form>
                 </div>

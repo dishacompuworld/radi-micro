@@ -19,6 +19,8 @@ class HuaweiOltLogsTest extends TestCase
         $this->assertStringNotContainsString('refresh-huawei-logs', $compiled);
         $this->assertStringNotContainsString('huawei-log-source-filter', $compiled);
         $this->assertStringNotContainsString('All OLTs', $compiled);
+        $this->assertStringContainsString('huawei-log-message-success', $compiled);
+        $this->assertStringContainsString('color: #00910a !important', $compiled);
     }
 
     public function test_clear_logs_empties_only_the_configured_huawei_log_files(): void
@@ -87,6 +89,91 @@ class HuaweiOltLogsTest extends TestCase
         }
     }
 
+    public function test_board_hardware_alarm_messages_are_classified_as_critical(): void
+    {
+        $syslogPath = tempnam(sys_get_temp_dir(), 'huawei-olt-syslog-');
+        $trapPath = tempnam(sys_get_temp_dir(), 'huawei-olt-traps-');
+        $this->assertNotFalse($syslogPath);
+        $this->assertNotFalse($trapPath);
+
+        try {
+            file_put_contents(
+                $syslogPath,
+                '[2026-12-03 03:16:01] 192.168.1.50:514 event=BOARD_HARDWARE_ALARM; Board hardware alarm: H901MPSG in Frame 0, Slot 3 (cause 14, active)'.PHP_EOL
+            );
+            file_put_contents($trapPath, '');
+            config()->set('huawei_olt.syslog.path', $syslogPath);
+            config()->set('huawei_olt.traps.path', $trapPath);
+            URL::forceRootUrl('http://localhost');
+            $this->actingAs(new User);
+
+            $this->get(route('huwaie.logs.recent'))
+                ->assertOk()
+                ->assertJsonPath('logs.0.category', 'critical')
+                ->assertJsonPath(
+                    'logs.0.message',
+                    'event=BOARD_HARDWARE_ALARM; Board hardware alarm: H901MPSG in Frame 0, Slot 3 (cause 14, active)'
+                );
+        } finally {
+            if (is_file($syslogPath)) {
+                unlink($syslogPath);
+            }
+            if (is_file($trapPath)) {
+                unlink($trapPath);
+            }
+        }
+    }
+
+    public function test_ethernet_uplink_traps_are_formatted_and_classified_as_warnings(): void
+    {
+        $syslogPath = tempnam(sys_get_temp_dir(), 'huawei-olt-syslog-');
+        $trapPath = tempnam(sys_get_temp_dir(), 'huawei-olt-traps-');
+        $this->assertNotFalse($syslogPath);
+        $this->assertNotFalse($trapPath);
+
+        try {
+            $trapRecord = [
+                'received' => '2026-12-03 20:49:01',
+                'source_ip' => '192.168.1.50',
+                'version' => 'SNMPv2c',
+                'trap_oid' => '1.3.6.1.4.1.2011.2.317',
+                'varbinds' => array_map(
+                    static fn (string|int $value): array => [
+                        'oid' => '1.3.6.1.4.1.2011.2.317',
+                        'value' => $value,
+                    ],
+                    [
+                        0, 3, 2, '192.168.1.50', 809697282, 27668, 805306382, 10,
+                        '2026-12-03 20:49:01Z', 0, 3, 4, 67, '183.87.185.138', 'H901MPSG_0_3',
+                    ],
+                ),
+            ];
+            file_put_contents($trapPath, json_encode($trapRecord).PHP_EOL);
+            config()->set('huawei_olt.syslog.path', $syslogPath);
+            config()->set('huawei_olt.traps.path', $trapPath);
+            config()->set('huawei_olt.traps.port', 162);
+            config()->set('huawei_olt.syslog.sources.huawei_ip', '192.168.1.50');
+            URL::forceRootUrl('http://localhost');
+            $this->actingAs(new User);
+
+            $this->get(route('huwaie.logs.recent'))
+                ->assertOk()
+                ->assertJsonPath('logs.0.category', 'warning')
+                ->assertJsonPath(
+                    'logs.0.message',
+                    'event=ETHERNET_UPLINK_WARNING; Ethernet/uplink warning at Frame 0, Slot 3, Port 4'
+                        .' (sub-event 67; peer IP 183.87.185.138; board H901MPSG)'
+                );
+        } finally {
+            if (is_file($syslogPath)) {
+                unlink($syslogPath);
+            }
+            if (is_file($trapPath)) {
+                unlink($trapPath);
+            }
+        }
+    }
+
     public function test_huawei_logs_page_and_recent_messages_use_the_configured_syslog_file(): void
     {
         $path = tempnam(sys_get_temp_dir(), 'huawei-olt-logs-');
@@ -131,6 +218,42 @@ class HuaweiOltLogsTest extends TestCase
         } finally {
             if (is_file($path)) {
                 unlink($path);
+            }
+            if (is_file($trapPath)) {
+                unlink($trapPath);
+            }
+        }
+    }
+
+    public function test_recent_logs_are_limited_to_the_configured_number_of_rows(): void
+    {
+        $syslogPath = tempnam(sys_get_temp_dir(), 'huawei-olt-syslog-');
+        $trapPath = tempnam(sys_get_temp_dir(), 'huawei-olt-traps-');
+        $this->assertNotFalse($syslogPath);
+        $this->assertNotFalse($trapPath);
+
+        try {
+            file_put_contents($syslogPath, implode(PHP_EOL, [
+                '[2026-12-01 10:00:00] 192.168.1.50:514 first message',
+                '[2026-12-01 10:01:00] 192.168.1.50:514 second message',
+                '[2026-12-01 10:02:00] 192.168.1.50:514 third message',
+            ]).PHP_EOL);
+            file_put_contents($trapPath, '');
+            config()->set('huawei_olt.syslog.path', $syslogPath);
+            config()->set('huawei_olt.traps.path', $trapPath);
+            config()->set('huawei_olt.syslog.max_lines', 2);
+            URL::forceRootUrl('http://localhost');
+            $this->actingAs(new User);
+
+            $this->get(route('huwaie.logs.recent'))
+                ->assertOk()
+                ->assertJsonCount(2, 'lines')
+                ->assertJsonCount(2, 'logs')
+                ->assertJsonPath('lines.0', '[2026-12-01 10:02:00] 192.168.1.50:514 third message')
+                ->assertJsonPath('lines.1', '[2026-12-01 10:01:00] 192.168.1.50:514 second message');
+        } finally {
+            if (is_file($syslogPath)) {
+                unlink($syslogPath);
             }
             if (is_file($trapPath)) {
                 unlink($trapPath);
@@ -236,7 +359,7 @@ class HuaweiOltLogsTest extends TestCase
                         'oid' => '1.3.6.1.4.1.2011.2.317',
                         'value' => $value,
                     ],
-                    [0, 7, 3, '183.87.185.142', 766, 'rajesh', 3, '103.49.242.196', 0, 1],
+                    [0, 7, 3, '192.168.1.50', 766, 'rajesh', 3, '183.87.185.138', 0, 2],
                 ),
             ];
             file_put_contents(

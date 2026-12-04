@@ -1,6 +1,11 @@
 @extends('layouts.admin')
 
 @section('content')
+<style>
+    .huawei-log-message-success {
+        color: #00910a !important;
+    }
+</style>
 <div class="container-xxl flex-grow-1 container-p-y">
     <div class="row mb-4">
         <div class="col-12">
@@ -101,7 +106,7 @@
             critical: 'text-danger',
             error: 'text-danger-emphasis',
             warning: 'text-warning',
-            success: 'text-success',
+            success: 'huawei-log-message-success',
             informational: 'text-secondary',
             debug: 'text-dark',
             unknown: 'text-body'

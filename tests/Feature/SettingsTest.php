@@ -20,6 +20,8 @@ class SettingsTest extends TestCase
         $response->assertOk();
         $response->assertSee('App Name');
         $response->assertSee('OLT');
+        $response->assertSee('Huawei OLT');
+        $response->assertSee('Maximum log rows per file');
         $response->assertSee('Radius');
         $response->assertSee('PRTG');
         $response->assertSee('WhatsApp');
@@ -45,6 +47,7 @@ class SettingsTest extends TestCase
             'snmp_oid_powers' => '1.3.6.1.4.1.11863.6.100.1.7.2.1.4',
             'snmp_oid_powers_tr' => '1.3.6.1.4.1.11863.6.100.1.7.2.1.5',
             'min_ont_power' => '-12',
+            'huawei_olt_log_limit' => '2500',
             'snmp_oid_uptime' => '1.3.6.1.2.1.1.3.0',
             'snmp_oid_brand' => '1.3.6.1.4.1.11863.6.100.1.7.1.1.2',
             'snmp_oid_temp' => '1.3.6.1.4.1.11863.6.100.1.7.2.1.10',
@@ -85,6 +88,7 @@ class SettingsTest extends TestCase
         $response->assertRedirect();
         $this->assertSame('Radi Micro', Setting::where('key', 'app_name')->value('value'));
         $this->assertSame('192.168.1.40', Setting::where('key', 'olt_ip')->value('value'));
+        $this->assertSame('2500', Setting::where('key', 'huawei_olt_log_limit')->value('value'));
         $this->assertSame('1.3.6.1.4.1.11863.6.100.1.7.2.1.3', Setting::where('key', 'snmp_oid_names')->value('value'));
         $this->assertSame('https://prtg.example.com', Setting::where('key', 'prtg_url')->value('value'));
         $this->assertSame('https://wa.example.com/api/send', Setting::where('key', 'whats_app_url')->value('value'));

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\HuaweiOnt;
+use App\Models\Setting;
 use App\Services\SnmpTrapDecoder;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
@@ -30,6 +31,10 @@ class HuaweiOltLogController extends Controller
         $lines = [];
         $logs = [];
         $trapPath = (string) config('huawei_olt.traps.path');
+        $storedLimit = Setting::where('key', 'huawei_olt_log_limit')->value('value');
+        $rowLimit = max(1, is_numeric($storedLimit)
+            ? (int) $storedLimit
+            : (int) config('huawei_olt.syslog.max_lines', 2000));
 
         if (is_file($path)) {
             if (! is_readable($path)) {
@@ -49,7 +54,7 @@ class HuaweiOltLogController extends Controller
                     fn (array $log): bool => $log['source_ip'] !== $tplinkSourceIp,
                 ));
             }
-            $syslogLogs = array_reverse(array_slice($syslogLogs, -200));
+            $syslogLogs = array_reverse(array_slice($syslogLogs, -$rowLimit));
             $lines = array_column($syslogLogs, 'raw');
             $logs = $syslogLogs;
         }
@@ -65,7 +70,7 @@ class HuaweiOltLogController extends Controller
             }
 
             $traps = [];
-            foreach (array_slice($trapLines, -200) as $trapLine) {
+            foreach (array_slice($trapLines, -$rowLimit) as $trapLine) {
                 $trap = json_decode($trapLine, true);
                 if (! is_array($trap)) {
                     throw new RuntimeException('Huawei SNMP trap file contains malformed JSON.');
@@ -121,7 +126,7 @@ class HuaweiOltLogController extends Controller
                         'last_activity' => (string) ($trap['received'] ?? now()->toDateTimeString()),
                         'updated_at' => now(),
                     ];
-                    foreach (['vendor', 'model', 'firmware_version'] as $field) {
+                    foreach (['vendor', 'model', 'firmware_version', 'hardware_version', 'product_type'] as $field) {
                         if (isset($entry['run_state'][$field])) {
                             $attributes[$field] = $entry['run_state'][$field];
                         }
@@ -155,7 +160,7 @@ class HuaweiOltLogController extends Controller
         }
         unset($log);
         usort($logs, fn (array $left, array $right): int => $right['_sort_timestamp'] <=> $left['_sort_timestamp']);
-        $logs = array_slice($logs, 0, 200);
+        $logs = array_slice($logs, 0, $rowLimit);
         foreach ($logs as &$log) {
             unset($log['_sort_timestamp']);
         }
@@ -303,13 +308,13 @@ class HuaweiOltLogController extends Controller
         ) {
             return 'warning';
         }
-        if (preg_match('/event=(?:LOGIN_FAILED|SSH_PROBE)\b/i', $message)) {
+        if (preg_match('/event=(?:LOGIN_FAILED|SSH_PROBE|ETHERNET_UPLINK_WARNING)\b/i', $message)) {
             return 'warning';
         }
         if (preg_match('/event=(?:LOGIN_SUCCESS|ONT_ONLINE|RECOVERED|CONFIG_SAVE_COMPLETED|DYING_GASP_CLEARED|LOS_CLEARED|OPTICAL_LOW_CLEARED|SIGNAL_DEGRADE_CLEARED)\b/i', $message)) {
             return 'success';
         }
-        if (preg_match('/event=(?:ONT_OFFLINE|ONT_LOSI|DYING_GASP|ROGUE_ONT)\b/i', $message)) {
+        if (preg_match('/event=(?:ONT_OFFLINE|ONT_LOSI|DYING_GASP|ROGUE_ONT|BOARD_HARDWARE_ALARM)\b/i', $message)) {
             return 'critical';
         }
         if (preg_match('/event=(?:DYING_GASP_CLEARED|LOS_CLEARED)\b/i', $message)) {
