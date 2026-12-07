@@ -103,7 +103,7 @@ class SnmpTrapDecoder
             ),
         ));
         $detailOids = array_unique(array_column($details, 'oid'));
-        if (count($details) < 10 || count($detailOids) !== 1 || reset($detailOids) !== $trapOid) {
+        if (count($details) < 9 || count($detailOids) !== 1 || reset($detailOids) !== $trapOid) {
             return null;
         }
 
@@ -351,6 +351,79 @@ class SnmpTrapDecoder
     private function formatKnownHuaweiEvent(array $details, ?string $ontName = null): ?string
     {
         $values = array_column($details, 'value');
+
+        if (
+            count($values) >= 19
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 7
+            && ($values[2] ?? null) === 15
+            && is_string($values[3] ?? null)
+            && filter_var($values[3], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && ($values[4] ?? null) === 83
+            && is_string($values[5] ?? null)
+            && filter_var($values[5], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && ($values[6] ?? null) === 2
+            && ($pon = $this->decodeHuaweiGponIfIndex($values[7] ?? '')) !== null
+            && is_int($values[8] ?? null)
+            && $values[8] >= 0
+            && $values[8] <= 254
+            && is_int($values[9] ?? null)
+            && $values[9] >= 0
+            && is_string($values[13] ?? null)
+            && is_string($values[17] ?? null)
+            && is_string($values[18] ?? null)
+        ) {
+            $description = trim($values[13]);
+            $identity = 'ONT '.$values[8].($description === '' ? '' : ' ('.$description.')');
+            $wanProfile = trim($values[17]);
+            $vlanProfile = trim($values[18]);
+            $profiles = [];
+            if ($wanProfile !== '') {
+                $profiles[] = 'WAN profile '.$wanProfile;
+            }
+            if ($vlanProfile !== '') {
+                $profiles[] = 'VLAN profile '.$vlanProfile;
+            }
+            $profileDetails = $profiles === [] ? '' : '; '.implode('; ', $profiles);
+
+            return 'event=ONT_WAN_PROFILE_APPLIED; ONT WAN configuration applied successfully: '
+                .$identity.' at GPON '.$pon.'; WAN '.$values[9].$profileDetails
+                .'; NMS '.$values[5];
+        }
+
+        if (
+            count($values) >= 21
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 7
+            && ($values[2] ?? null) === 15
+            && is_string($values[3] ?? null)
+            && filter_var($values[3], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && ($values[4] ?? null) === 421
+            && is_string($values[5] ?? null)
+            && filter_var($values[5], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && is_int($values[6] ?? null)
+            && $values[6] > 0
+            && is_string($values[7] ?? null)
+            && is_int($values[16] ?? null)
+            && $values[16] >= 1
+            && $values[16] <= 4094
+            && is_string($values[17] ?? null)
+            && is_int($values[19] ?? null)
+            && $values[19] >= 0
+            && is_int($values[20] ?? null)
+            && $values[20] >= 0
+        ) {
+            $description = trim($values[17]);
+            $descriptionText = $description === '' ? '' : '; description '.$description;
+            $succeeded = $values[8] === 2;
+            $event = $succeeded ? 'SERVICE_PORT_CONFIG_APPLIED' : 'SERVICE_PORT_CONFIG_CHANGE';
+            $operation = $succeeded ? 'configuration applied successfully' : 'configuration event';
+
+            return 'event='.$event.'; Service-port '.$values[6]
+                .' '.$operation.': VLAN '.$values[16].$descriptionText
+                .'; ONT/service index '.$values[19].'; GEM port '.$values[20]
+                .'; PON identifier raw value '.$values[7].' (not decoded); NMS '.$values[5];
+        }
 
         if (
             count($values) >= 15
@@ -740,7 +813,7 @@ class SnmpTrapDecoder
         }
 
         if (
-            count($values) >= 10
+            count($values) >= 9
             && ($values[0] ?? null) === 0
             && ($values[1] ?? null) === 7
             && ($values[2] ?? null) === 3
@@ -826,6 +899,29 @@ class SnmpTrapDecoder
      */
     private function huaweiRunStateFromValues(array $values): ?array
     {
+        $offlinePon = $this->decodeHuaweiGponIfIndex($values[5] ?? '');
+        if (
+            count($values) >= 9
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 3
+            && ($values[2] ?? null) === 3
+            && is_string($values[3] ?? null)
+            && filter_var($values[3], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && ($values[4] ?? null) === 697
+            && $offlinePon !== null
+            && is_int($values[6] ?? null)
+            && $values[6] >= 0
+            && $values[6] <= 254
+            && ($values[7] ?? null) === 0
+            && in_array($values[8] ?? null, [0, '0'], true)
+        ) {
+            return [
+                'pon' => $offlinePon,
+                'ont_id' => $values[6],
+                'status' => 'Offline',
+            ];
+        }
+
         $pon = $this->decodeHuaweiGponIfIndex($values[7] ?? '');
         $hardwareDetails = $this->huaweiOnlineHardwareDetailsFromValues($values);
         if (

@@ -89,6 +89,44 @@ class HuaweiOltLogsTest extends TestCase
         }
     }
 
+    public function test_uni_link_up_messages_for_lan_ports_one_through_four_are_informational(): void
+    {
+        $syslogPath = tempnam(sys_get_temp_dir(), 'huawei-olt-syslog-');
+        $trapPath = tempnam(sys_get_temp_dir(), 'huawei-olt-traps-');
+        $this->assertNotFalse($syslogPath);
+        $this->assertNotFalse($trapPath);
+
+        try {
+            $messages = [];
+            foreach ([1, 2, 3, 4] as $port) {
+                $messages[] = '[2026-12-06 12:00:0'.$port.'] 192.168.1.50:514 '
+                    .'event=UNI_LINK_UP; ONT UNI link up: ONT 38 (BandyaFtth) LAN '
+                    .$port.' (ETH) at GPON 0/2/4';
+            }
+            file_put_contents($syslogPath, implode(PHP_EOL, $messages).PHP_EOL);
+            file_put_contents($trapPath, '');
+            config()->set('huawei_olt.syslog.path', $syslogPath);
+            config()->set('huawei_olt.traps.path', $trapPath);
+            URL::forceRootUrl('http://localhost');
+            $this->actingAs(new User);
+
+            $this->get(route('huwaie.logs.recent'))
+                ->assertOk()
+                ->assertJsonCount(4, 'logs')
+                ->assertJsonPath('logs.0.category', 'informational')
+                ->assertJsonPath('logs.1.category', 'informational')
+                ->assertJsonPath('logs.2.category', 'informational')
+                ->assertJsonPath('logs.3.category', 'informational');
+        } finally {
+            if (is_file($syslogPath)) {
+                unlink($syslogPath);
+            }
+            if (is_file($trapPath)) {
+                unlink($trapPath);
+            }
+        }
+    }
+
     public function test_board_hardware_alarm_messages_are_classified_as_critical(): void
     {
         $syslogPath = tempnam(sys_get_temp_dir(), 'huawei-olt-syslog-');
@@ -163,6 +201,154 @@ class HuaweiOltLogsTest extends TestCase
                     'logs.0.message',
                     'event=ETHERNET_UPLINK_WARNING; Ethernet/uplink warning at Frame 0, Slot 3, Port 4'
                         .' (sub-event 67; peer IP 183.87.185.138; board H901MPSG)'
+                );
+        } finally {
+            if (is_file($syslogPath)) {
+                unlink($syslogPath);
+            }
+            if (is_file($trapPath)) {
+                unlink($trapPath);
+            }
+        }
+    }
+
+    public function test_saved_snmpv1_ont_offline_traps_are_reformatted_from_varbinds(): void
+    {
+        $syslogPath = tempnam(sys_get_temp_dir(), 'huawei-olt-syslog-');
+        $trapPath = tempnam(sys_get_temp_dir(), 'huawei-olt-traps-');
+        $this->assertNotFalse($syslogPath);
+        $this->assertNotFalse($trapPath);
+
+        try {
+            $trapRecord = [
+                'received' => '2026-12-05 19:22:42',
+                'source_ip' => '192.168.1.50',
+                'version' => 'SNMPv1',
+                'trap_oid' => '1.3.6.1.4.1.2011.2.317',
+                'message' => 'old generic SNMP_TRAP message',
+                'varbinds' => array_map(
+                    static fn (string|int $value): array => [
+                        'oid' => '1.3.6.1.4.1.2011.2.317',
+                        'value' => $value,
+                    ],
+                    [0, 3, 3, '192.168.1.50', 697, -100645888, 13, 0, 0],
+                ),
+            ];
+            file_put_contents($syslogPath, '');
+            file_put_contents($trapPath, json_encode($trapRecord).PHP_EOL);
+            config()->set('huawei_olt.syslog.path', $syslogPath);
+            config()->set('huawei_olt.traps.path', $trapPath);
+            URL::forceRootUrl('http://localhost');
+            $this->actingAs(new User);
+
+            $this->get(route('huwaie.logs.recent'))
+                ->assertOk()
+                ->assertJsonPath('logs.0.version', 'SNMPv1')
+                ->assertJsonPath('logs.0.category', 'critical')
+                ->assertJsonPath(
+                    'logs.0.message',
+                    'event=ONT_OFFLINE; ONT 13 is Offline at GPON 0/2/4'
+                );
+        } finally {
+            if (is_file($syslogPath)) {
+                unlink($syslogPath);
+            }
+            if (is_file($trapPath)) {
+                unlink($trapPath);
+            }
+        }
+    }
+
+    public function test_ont_wan_profile_applied_traps_are_classified_as_success(): void
+    {
+        $syslogPath = tempnam(sys_get_temp_dir(), 'huawei-olt-syslog-');
+        $trapPath = tempnam(sys_get_temp_dir(), 'huawei-olt-traps-');
+        $this->assertNotFalse($syslogPath);
+        $this->assertNotFalse($trapPath);
+
+        try {
+            $trapRecord = [
+                'received' => '2026-12-05 19:19:25',
+                'source_ip' => '183.87.185.142',
+                'version' => 'SNMPv2c',
+                'trap_oid' => '1.3.6.1.4.1.2011.2.317',
+                'varbinds' => array_map(
+                    static fn (string|int $value): array => [
+                        'oid' => '1.3.6.1.4.1.2011.2.317',
+                        'value' => $value,
+                    ],
+                    [
+                        0, 7, 15, '183.87.185.142', 83, '192.168.1.10', 2, -100645632, 27,
+                        1, '', '????????????????????????????????????', '', 'SankethJagdambaFtth',
+                        2, -1, 1, 'pppoe8Ftth', 'internet2',
+                    ],
+                ),
+            ];
+            file_put_contents($syslogPath, '');
+            file_put_contents($trapPath, json_encode($trapRecord).PHP_EOL);
+            config()->set('huawei_olt.syslog.path', $syslogPath);
+            config()->set('huawei_olt.traps.path', $trapPath);
+            URL::forceRootUrl('http://localhost');
+            $this->actingAs(new User);
+
+            $this->get(route('huwaie.logs.recent'))
+                ->assertOk()
+                ->assertJsonPath('logs.0.category', 'success')
+                ->assertJsonPath(
+                    'logs.0.message',
+                    'event=ONT_WAN_PROFILE_APPLIED; ONT WAN configuration applied successfully: '
+                        .'ONT 27 (SankethJagdambaFtth) at GPON 0/2/5; WAN 1; WAN profile pppoe8Ftth; '
+                        .'VLAN profile internet2; NMS 192.168.1.10'
+                );
+        } finally {
+            if (is_file($syslogPath)) {
+                unlink($syslogPath);
+            }
+            if (is_file($trapPath)) {
+                unlink($trapPath);
+            }
+        }
+    }
+
+    public function test_successful_service_port_configuration_audits_are_classified_as_success(): void
+    {
+        $syslogPath = tempnam(sys_get_temp_dir(), 'huawei-olt-syslog-');
+        $trapPath = tempnam(sys_get_temp_dir(), 'huawei-olt-traps-');
+        $this->assertNotFalse($syslogPath);
+        $this->assertNotFalse($trapPath);
+
+        try {
+            $trapRecord = [
+                'received' => '2026-12-05 19:28:00',
+                'source_ip' => '183.87.185.142',
+                'version' => 'SNMPv2c',
+                'trap_oid' => '1.3.6.1.4.1.2011.2.317',
+                'varbinds' => array_map(
+                    static fn (string|int $value): array => [
+                        'oid' => '1.3.6.1.4.1.2011.2.317',
+                        'value' => $value,
+                    ],
+                    [
+                        0, 7, 15, '183.87.185.142', 421, '192.168.1.10', 173, '?@??', 2, 1, -1,
+                        -1, '', '', -1, -1, 1023, 'SankethJagdambaFtth', '', 1, 8,
+                    ],
+                ),
+            ];
+            file_put_contents($syslogPath, '');
+            file_put_contents($trapPath, json_encode($trapRecord).PHP_EOL);
+            config()->set('huawei_olt.syslog.path', $syslogPath);
+            config()->set('huawei_olt.traps.path', $trapPath);
+            URL::forceRootUrl('http://localhost');
+            $this->actingAs(new User);
+
+            $this->get(route('huwaie.logs.recent'))
+                ->assertOk()
+                ->assertJsonPath('logs.0.category', 'success')
+                ->assertJsonPath(
+                    'logs.0.message',
+                    'event=SERVICE_PORT_CONFIG_APPLIED; Service-port 173 configuration applied successfully: VLAN 1023'
+                        .'; description SankethJagdambaFtth; ONT/service index 1; GEM port 8'
+                        .'; PON identifier raw value ?@?? (not decoded); NMS 192.168.1.10'
                 );
         } finally {
             if (is_file($syslogPath)) {

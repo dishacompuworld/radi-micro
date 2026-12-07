@@ -139,10 +139,20 @@ class SnmpTrapDecoderTest extends TestCase
         $decoder = new SnmpTrapDecoder;
         $offlinePayload = [0, 4, 3, '183.87.185.142', 355, 0, 2, -100644352, 25, 2];
         $onlinePayload = [0, 4, 3, '183.87.185.142', 355, 0, 2, -100644352, 25, 1];
+        $ontOfflinePayload = [
+            0, 3, 3, '192.168.1.50', 697, -100645888, 13, 0, '0',
+        ];
         $offlineVarbinds = $this->huaweiVarbinds($offlinePayload);
+        $ontOfflineVarbinds = $this->huaweiVarbinds($ontOfflinePayload);
 
         $offline = $decoder->formatTrapMessage('SNMPv2c', '1.3.6.1.4.1.2011.2.317', $offlineVarbinds, 'SamidhaFTTHUtkarsha');
         $online = $this->formatHuaweiPayload($onlinePayload, 'SamidhaFTTHUtkarsha');
+        $ontOffline = $decoder->formatTrapMessage(
+            'SNMPv2c',
+            '1.3.6.1.4.1.2011.2.317',
+            $ontOfflineVarbinds,
+            'Customer Description',
+        );
 
         $this->assertSame(
             'event=ONT_OFFLINE; ONT 25 (SamidhaFTTHUtkarsha) is Offline at GPON 0/2/10',
@@ -155,6 +165,14 @@ class SnmpTrapDecoderTest extends TestCase
         $this->assertSame(
             ['pon' => '0/2/10', 'ont_id' => 25, 'status' => 'Offline'],
             $decoder->huaweiRunState('1.3.6.1.4.1.2011.2.317', $offlineVarbinds),
+        );
+        $this->assertSame(
+            'event=ONT_OFFLINE; ONT 13 (Customer Description) is Offline at GPON 0/2/4',
+            $ontOffline
+        );
+        $this->assertSame(
+            ['pon' => '0/2/4', 'ont_id' => 13, 'status' => 'Offline'],
+            $decoder->huaweiRunState('1.3.6.1.4.1.2011.2.317', $ontOfflineVarbinds),
         );
     }
 
@@ -387,6 +405,37 @@ class SnmpTrapDecoderTest extends TestCase
         $this->assertSame(
             'event=ETHERNET_UPLINK_WARNING; Ethernet/uplink warning at Frame 0, Slot 3, Port 4'
                 .' (sub-event 67; peer IP 183.87.185.138; board H901MPSG)',
+            $message
+        );
+    }
+
+    public function test_it_formats_huawei_ont_wan_profile_applied_audit(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 7, 15, '183.87.185.142', 83, '192.168.1.10', 2, -100645632, 27,
+            1, '', '????????????????????????????????????', '', 'SankethJagdambaFtth',
+            2, -1, 1, 'pppoe8Ftth', 'internet2',
+        ]);
+
+        $this->assertSame(
+            'event=ONT_WAN_PROFILE_APPLIED; ONT WAN configuration applied successfully: '
+                .'ONT 27 (SankethJagdambaFtth) at GPON 0/2/5; WAN 1; WAN profile pppoe8Ftth; '
+                .'VLAN profile internet2; NMS 192.168.1.10',
+            $message
+        );
+    }
+
+    public function test_it_formats_huawei_service_port_configuration_audit(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 7, 15, '183.87.185.142', 421, '192.168.1.10', 173, '?@??', 2, 1, -1,
+            -1, '', '', -1, -1, 1023, 'SankethJagdambaFtth', '', 1, 8,
+        ]);
+
+        $this->assertSame(
+            'event=SERVICE_PORT_CONFIG_APPLIED; Service-port 173 configuration applied successfully: VLAN 1023'
+                .'; description SankethJagdambaFtth; ONT/service index 1; GEM port 8'
+                .'; PON identifier raw value ?@?? (not decoded); NMS 192.168.1.10',
             $message
         );
     }
