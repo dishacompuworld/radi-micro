@@ -9,6 +9,7 @@ use App\Services\HuaweiOltSnmpService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
@@ -69,14 +70,7 @@ class HuwaieSnmpController extends Controller
     public function refreshDashboardDiscovery(HuaweiOltSnmpService $snmp): JsonResponse
     {
         try {
-            $registeredOnts = HuaweiOnt::query()
-                ->get(['pon_index', 'serial'])
-                ->map(static fn (HuaweiOnt $ont): array => [
-                    'pon_index' => (string) $ont->pon_index,
-                    'serial' => (string) $ont->serial,
-                ])
-                ->all();
-            $discoveredOnts = $snmp->discoveredOnts($registeredOnts);
+            $discoveredOnts = $snmp->discoveredOnts();
         } catch (RuntimeException $exception) {
             Log::warning('Huawei OLT unregistered ONT KPI refresh failed.', [
                 'error' => $exception->getMessage(),
@@ -149,9 +143,10 @@ class HuwaieSnmpController extends Controller
             default => null,
         };
         $data = $ontFilter === null
-            ? $this->storedOntPageData($snmp)
-            : $this->dashboardData($snmp);
+            ? $this->storedOntPageData()
+            : $this->ontFilterPageData($snmp);
         $data['title'] = 'Add ONT';
+        $data['ontsLastRefreshedAt'] = Cache::get('huawei_onts_last_refreshed_at');
         $liveOntRows = collect($data['onts'] ?? []);
         $liveOnts = $liveOntRows->keyBy(
             static fn (array $ont): string => $ont['pon_index'].'|'.$ont['id'],
@@ -233,43 +228,51 @@ class HuwaieSnmpController extends Controller
         return view('olt.addhuwaieont', $data);
     }
 
-    private function storedOntPageData(HuaweiOltSnmpService $snmp): array
+    public function fetchDiscoveredOnts(HuaweiOltSnmpService $snmp): JsonResponse
+    {
+        try {
+            $discoveredOnts = $snmp->discoveredOnts();
+        } catch (RuntimeException $exception) {
+            Log::warning('Huawei OLT ONT discovery request failed.', [
+                'error' => $exception->getMessage(),
+            ]);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'New ONTs could not be fetched: '.$exception->getMessage(),
+            ], 502);
+        }
+
+        return response()->json([
+            'success' => true,
+            'count' => count($discoveredOnts),
+            'rows_html' => view('olt.partials.discovered-ont-rows', [
+                'discoveredOnts' => $discoveredOnts,
+                'serviceTemplates' => config('huawei_olt.service_templates', []),
+            ])->render(),
+        ]);
+    }
+
+    private function storedOntPageData(): array
     {
         $storedOnts = HuaweiOnt::query()
             ->orderBy('pon_index')
             ->orderBy('ont_id')
             ->get();
 
-        $discoveredOnts = [];
-        $activePonIndexes = null;
-        $snmpError = null;
-        try {
-            $activePonIndexes = $snmp->activePonIndexes();
-        } catch (RuntimeException $exception) {
-            Log::warning('Huawei OLT PON status could not be retrieved on the stored ONT page.', [
-                'error' => $exception->getMessage(),
-            ]);
-            $snmpError = 'PON status could not be retrieved: '.$exception->getMessage();
-        }
-
-        try {
-            $discoveredOnts = $snmp->discoveredOnts(
-                $storedOnts->map(static fn (HuaweiOnt $ont): array => [
-                    'pon_index' => $ont->pon_index,
-                    'serial' => $ont->serial,
-                ])->all(),
-            );
-        } catch (RuntimeException $exception) {
-            Log::warning('Huawei OLT ONT discovery failed on the stored ONT page.', [
-                'error' => $exception->getMessage(),
-            ]);
-        }
+        $activePonIndexes = $storedOnts
+            ->where('status', 'Online')
+            ->pluck('pon_index')
+            ->map(static fn ($ponIndex): string => (string) $ponIndex)
+            ->unique()
+            ->values()
+            ->all();
 
         return [
             'title' => 'Add ONT',
-            'snmpError' => $snmpError,
+            'snmpError' => null,
             'activePonIndexes' => $activePonIndexes,
-            'discoveredOnts' => $discoveredOnts,
+            'discoveredOnts' => [],
             'onts' => $storedOnts->map(function (HuaweiOnt $ont): array {
                 return [
                     'id' => (string) $ont->ont_id,
@@ -421,6 +424,8 @@ class HuwaieSnmpController extends Controller
             }
         });
 
+        Cache::forever('huawei_onts_last_refreshed_at', now()->toDateTimeString());
+
         return count($onts);
     }
 
@@ -459,8 +464,11 @@ class HuwaieSnmpController extends Controller
             ], 502);
         }
 
-        $updates = ['status' => $telemetry['status']];
-        foreach (['rx_power', 'last_activity', 'last_down_cause'] as $field) {
+        $updates = [
+            'status' => $telemetry['status'],
+            'last_activity' => now()->toDateTimeString(),
+        ];
+        foreach (['rx_power', 'last_down_cause'] as $field) {
             if ($telemetry[$field] !== null) {
                 $updates[$field] = $telemetry[$field];
             }
@@ -744,61 +752,35 @@ class HuwaieSnmpController extends Controller
         ));
     }
 
-    private function dashboardData(HuaweiOltSnmpService $snmp): array
+    private function ontFilterPageData(HuaweiOltSnmpService $snmp): array
     {
-        $title = 'Dashboard';
         $snmpError = null;
-        $dashboard = [
-            'olt' => [
-                'name' => 'Huawei MA5800 X2',
-                'description' => null,
-                'status' => 'Unavailable',
-                'uptime' => null,
-            ],
-            'connectedOntCount' => null,
-            'activePortCount' => null,
-            'activePonIndexes' => null,
-            'onts' => [],
-            'discoveredOnts' => [],
-            'polledAt' => null,
-        ];
-
         try {
-            $dashboard = $snmp->dashboard();
+            $dashboard = $snmp->ontDashboardData();
         } catch (RuntimeException $exception) {
-            Log::warning('Huawei OLT SNMP dashboard poll failed.', [
+            Log::warning('Huawei OLT ONT filter telemetry poll failed.', [
                 'error' => $exception->getMessage(),
             ]);
             $snmpError = 'SNMP data could not be retrieved: '.$exception->getMessage();
+            $dashboard = [
+                'connectedOntCount' => null,
+                'activePortCount' => null,
+                'activePonIndexes' => null,
+                'onts' => [],
+                'rxPowerAvailable' => false,
+                'lastDownCauseAvailable' => false,
+            ];
         }
 
-        if ($snmpError === null) {
-            try {
-                $dashboard['discoveredOnts'] = $snmp->discoveredOnts($dashboard['onts'] ?? []);
-            } catch (RuntimeException $exception) {
-                Log::warning('Huawei OLT SNMP ONT discovery failed.', [
-                    'error' => $exception->getMessage(),
-                ]);
-                $dashboard['discoveredOnts'] = [];
-            }
-        }
-
-        $dashboard['portInsights'] = $this->dashboardPortInsights($dashboard);
-
-        [$logs, $logsMessage] = $this->recentLogs();
-        $serviceTemplates = config('huawei_olt.service_templates', []);
-        $lineProfiles = config('huawei_olt.line_profiles', []);
-        $serviceProfiles = config('huawei_olt.service_profiles', []);
-
-        return array_merge($dashboard, compact(
-            'title',
-            'snmpError',
-            'logs',
-            'logsMessage',
-            'serviceTemplates',
-            'lineProfiles',
-            'serviceProfiles',
-        ));
+        return array_merge($dashboard, [
+            'title' => 'Add ONT',
+            'snmpError' => $snmpError,
+            'discoveredOnts' => [],
+            'polledAt' => null,
+            'serviceTemplates' => config('huawei_olt.service_templates', []),
+            'lineProfiles' => config('huawei_olt.line_profiles', []),
+            'serviceProfiles' => config('huawei_olt.service_profiles', []),
+        ]);
     }
 
     private function summarizeLiveOntKpis(array $dashboard): array
@@ -1213,18 +1195,26 @@ class HuwaieSnmpController extends Controller
             'pon_index' => ['required', 'string', Rule::in(array_keys(config('huawei_olt.pon_ports', [])))],
             'ont_id' => ['required', 'integer', 'between:0,127'],
             'confirm' => ['accepted'],
+            'delete_from_database' => ['sometimes', 'boolean'],
         ]);
 
-        return $this->runDeleteProvisioning($request, function () use ($provisioning, $validated): string {
+        return $this->runDeleteProvisioning($request, function () use ($provisioning, $validated, $request): string {
             $ont = HuaweiOnt::query()
                 ->where('pon_index', $validated['pon_index'])
                 ->where('ont_id', $validated['ont_id'])
                 ->firstOrFail();
+
+            if ($request->boolean('delete_from_database')) {
+                $this->deleteOntDatabaseRecords($ont->pon_index, (int) $ont->ont_id);
+
+                return 'The ONT and service-port records were deleted from the database only; OLT removal was unsuccessful.';
+            }
+
             $provisioning->deleteOnt($ont->pon_index, (int) $ont->ont_id);
-            $ont->delete();
+            $this->deleteOntDatabaseRecords($ont->pon_index, (int) $ont->ont_id);
 
             return 'The ONT and its service ports were deleted from the Huawei OLT and database.';
-        });
+        }, ! $request->boolean('delete_from_database'));
     }
 
     public function storeServicePort(Request $request, HuaweiOltProvisioningService $provisioning): RedirectResponse
@@ -1307,7 +1297,26 @@ class HuwaieSnmpController extends Controller
         });
     }
 
-    private function runDeleteProvisioning(Request $request, callable $operation): RedirectResponse|JsonResponse
+    private function deleteOntDatabaseRecords(string $ponIndex, int $ontId): void
+    {
+        DB::transaction(function () use ($ponIndex, $ontId): void {
+            HuaweiServicePort::query()
+                ->where('pon_index', $ponIndex)
+                ->where('ont_id', $ontId)
+                ->delete();
+
+            HuaweiOnt::query()
+                ->where('pon_index', $ponIndex)
+                ->where('ont_id', $ontId)
+                ->delete();
+        });
+    }
+
+    private function runDeleteProvisioning(
+        Request $request,
+        callable $operation,
+        bool $offerDatabaseFallback = false,
+    ): RedirectResponse|JsonResponse
     {
         try {
             $message = $operation();
@@ -1318,10 +1327,16 @@ class HuwaieSnmpController extends Controller
             ]);
 
             if ($request->expectsJson()) {
-                return response()->json([
+                $response = [
                     'success' => false,
                     'message' => $exception->getMessage(),
-                ], 502);
+                ];
+                if ($offerDatabaseFallback) {
+                    $response['message'] .= ' The ONT and service-port records have not been deleted from the database.';
+                    $response['fallback_available'] = true;
+                }
+
+                return response()->json($response, 502);
             }
 
             return back()->withErrors(['huawei_olt' => $exception->getMessage()]);

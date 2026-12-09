@@ -11,6 +11,8 @@ use App\Services\HuaweiOltSnmpService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use RuntimeException;
 use Tests\TestCase;
 
@@ -97,10 +99,18 @@ class HuwaieSnmpControllerTest extends TestCase
 
     public function test_it_loads_discovered_onts_as_a_separate_dashboard_request(): void
     {
+        HuaweiOnt::query()->create([
+            'pon_index' => '4194320384',
+            'ont_id' => 3,
+            'pon' => '0/2/0',
+            'description' => 'Previously saved ONT',
+            'serial' => 'HWTC12345678',
+            'status' => 'Offline',
+        ]);
         $snmp = $this->createMock(HuaweiOltSnmpService::class);
         $snmp->expects($this->once())
             ->method('discoveredOnts')
-            ->with([])
+            ->with()
             ->willReturn([['serial' => 'HWTC12345678']]);
 
         $response = app(HuwaieSnmpController::class)->refreshDashboardDiscovery($snmp);
@@ -174,17 +184,14 @@ class HuwaieSnmpControllerTest extends TestCase
         ];
         $snmp = $this->createMock(HuaweiOltSnmpService::class);
         $snmp->expects($this->once())
-            ->method('dashboard')
+            ->method('ontDashboardData')
             ->willReturn([
                 'olt' => ['name' => 'Test OLT', 'status' => 'Online'],
                 'onts' => $onts,
                 'rxPowerAvailable' => true,
                 'lastDownCauseAvailable' => true,
             ]);
-        $snmp->expects($this->once())
-            ->method('discoveredOnts')
-            ->with($onts)
-            ->willReturn([]);
+        $snmp->expects($this->never())->method('discoveredOnts');
 
         $view = app(HuwaieSnmpController::class)->addOnt(
             Request::create('/huwaiedashboard/add-ont?filter=critical-signal'),
@@ -223,10 +230,6 @@ class HuwaieSnmpControllerTest extends TestCase
 
     public function test_it_renders_the_standalone_add_ont_page(): void
     {
-        $discoveredOnts = [[
-            'pon' => '0/1/0',
-            'serial' => 'HWTC00000001',
-        ]];
         HuaweiOnt::query()->create([
             'pon_index' => '4194320384',
             'ont_id' => 3,
@@ -239,23 +242,48 @@ class HuwaieSnmpControllerTest extends TestCase
         ]);
         $snmp = $this->createMock(HuaweiOltSnmpService::class);
         $snmp->expects($this->never())->method('dashboard');
-        $snmp->expects($this->once())
-            ->method('discoveredOnts')
-            ->with([[
-                'pon_index' => '4194320384',
-                'serial' => 'HWTC00000002',
-            ]])
-            ->willReturn($discoveredOnts);
+        $snmp->expects($this->never())->method('activePonIndexes');
+        $snmp->expects($this->never())->method('discoveredOnts');
 
         $view = app(HuwaieSnmpController::class)->addOnt(request(), $snmp);
 
         $this->assertSame('olt.addhuwaieont', $view->name());
         $this->assertSame('Add ONT', $view->getData()['title']);
-        $this->assertSame($discoveredOnts, $view->getData()['discoveredOnts']);
+        $this->assertSame([], $view->getData()['discoveredOnts']);
         $this->assertSame('HWTC00000002', $view->getData()['onts'][0]['serial']);
         $this->assertSame('Offline', $view->getData()['onts'][0]['status']);
         $this->assertSame('-20.5 dBm', $view->getData()['onts'][0]['rx_power']);
+        $this->assertSame([], $view->getData()['activePonIndexes']);
         $this->assertNull($view->getData()['polledAt']);
+    }
+
+    public function test_it_shows_olt_discoveries_even_when_the_serial_is_in_the_saved_ont_table(): void
+    {
+        HuaweiOnt::query()->create([
+            'pon_index' => '4194320384',
+            'ont_id' => 3,
+            'pon' => '0/2/0',
+            'description' => 'Stored ONT',
+            'serial' => 'HWTC00000003',
+            'status' => 'Offline',
+        ]);
+        $snmp = $this->createMock(HuaweiOltSnmpService::class);
+        $snmp->expects($this->once())
+            ->method('discoveredOnts')
+            ->with()
+            ->willReturn([[
+                'pon' => '0/2/0',
+                'serial' => 'HWTC00000003',
+            ]]);
+
+        $response = app(HuwaieSnmpController::class)->fetchDiscoveredOnts($snmp);
+        $result = $response->getData(true);
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertTrue($result['success']);
+        $this->assertSame(1, $result['count']);
+        $this->assertStringContainsString('HWTC00000003', $result['rows_html']);
+        $this->assertStringContainsString('ont-add-form', $result['rows_html']);
     }
 
     public function test_it_filters_the_ont_list_to_live_fiber_faults(): void
@@ -297,15 +325,12 @@ class HuwaieSnmpControllerTest extends TestCase
         ];
         $snmp = $this->createMock(HuaweiOltSnmpService::class);
         $snmp->expects($this->once())
-            ->method('dashboard')
+            ->method('ontDashboardData')
             ->willReturn([
                 'olt' => ['name' => 'Test OLT', 'status' => 'Online'],
                 'onts' => $liveOnts,
             ]);
-        $snmp->expects($this->once())
-            ->method('discoveredOnts')
-            ->with($liveOnts)
-            ->willReturn([]);
+        $snmp->expects($this->never())->method('discoveredOnts');
         $request = Request::create('/huwaiedashboard/add-ont?filter=fiber');
 
         $view = app(HuwaieSnmpController::class)->addOnt($request, $snmp);
@@ -442,6 +467,10 @@ class HuwaieSnmpControllerTest extends TestCase
 
         app(HuwaieSnmpController::class)->refreshOnts($snmp);
 
+        $this->assertMatchesRegularExpression(
+            '/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/',
+            (string) Cache::get('huawei_onts_last_refreshed_at'),
+        );
         $this->assertDatabaseCount('huawei_onts', 2);
         $this->assertDatabaseHas('huawei_onts', [
             'ont_id' => 8,
@@ -492,29 +521,34 @@ class HuwaieSnmpControllerTest extends TestCase
             ->willReturn([
                 'status' => 'Offline',
                 'rx_power' => '-18.75 dBm',
-                'last_activity' => '2026-11-21 10:30:00',
+                'last_activity' => '2026-11-21 10:30:00 +05:30',
                 'last_down_cause' => 13,
             ]);
 
-        $response = app(HuwaieSnmpController::class)->refreshOntRxPower(
-            Request::create('/huwaiedashboard/onts/rx-power', 'POST', [
-                'pon_index' => $ont->pon_index,
-                'ont_id' => $ont->ont_id,
-            ]),
-            $snmp,
-        );
+        Carbon::setTestNow(Carbon::parse('2026-12-08 18:58:38', 'Asia/Kolkata'));
+        try {
+            $response = app(HuwaieSnmpController::class)->refreshOntRxPower(
+                Request::create('/huwaiedashboard/onts/rx-power', 'POST', [
+                    'pon_index' => $ont->pon_index,
+                    'ont_id' => $ont->ont_id,
+                ]),
+                $snmp,
+            );
+        } finally {
+            Carbon::setTestNow();
+        }
 
         $this->assertDatabaseHas('huawei_onts', [
             'id' => $ont->id,
             'status' => 'Offline',
             'rx_power' => '-18.75 dBm',
-            'last_activity' => '2026-11-21 10:30:00',
+            'last_activity' => '2026-12-08 18:58:38',
             'last_down_cause' => 13,
         ]);
         $this->assertSame(200, $response->getStatusCode());
         $this->assertSame('Offline', $response->getData(true)['ont']['status']);
         $this->assertSame('-18.75 dBm', $response->getData(true)['ont']['rx_power']);
-        $this->assertSame('2026-11-21 10:30:00', $response->getData(true)['ont']['last_activity']);
+        $this->assertSame('2026-12-08 18:58:38', $response->getData(true)['ont']['last_activity']);
         $this->assertSame(13, $response->getData(true)['ont']['last_down_cause']);
         $this->assertSame(
             'Existing ONT (0/2/0 - 3) successfully refreshed having optical power -18.75 dBm.',
@@ -724,6 +758,19 @@ class HuwaieSnmpControllerTest extends TestCase
             'serial' => 'HWTC00000003',
             'status' => 'Offline',
         ]);
+        HuaweiServicePort::query()->create([
+            'service_port_id' => 1003,
+            'pon' => '0/2/0',
+            'pon_index' => '4194320384',
+            'ont_id' => 3,
+            'flow_type' => 'PPPoE',
+            'vlan' => 8,
+            'user_vlan' => '8',
+            'tag_transform' => 'translate',
+            'admin_status' => 'Enabled',
+            'oper_status' => 'Up',
+            'status' => 'Online',
+        ]);
         $provisioning = $this->createMock(HuaweiOltProvisioningService::class);
         $provisioning->expects($this->once())
             ->method('deleteOnt')
@@ -739,6 +786,10 @@ class HuwaieSnmpControllerTest extends TestCase
         );
 
         $this->assertDatabaseMissing('huawei_onts', ['id' => $ont->id]);
+        $this->assertDatabaseMissing('huawei_service_ports', [
+            'pon_index' => '4194320384',
+            'ont_id' => 3,
+        ]);
     }
 
     public function test_it_keeps_the_database_ont_when_olt_deletion_fails(): void
@@ -827,7 +878,55 @@ class HuwaieSnmpControllerTest extends TestCase
 
         $this->assertSame(502, $response->getStatusCode());
         $this->assertSame(false, $response->getData()->success);
+        $this->assertSame(true, $response->getData()->fallback_available);
         $this->assertDatabaseHas('huawei_onts', ['id' => $ont->id]);
+    }
+
+    public function test_it_deletes_ont_and_service_port_database_records_after_explicit_fallback_confirmation(): void
+    {
+        $ont = HuaweiOnt::query()->create([
+            'pon_index' => '4194320384',
+            'ont_id' => 3,
+            'pon' => '0/2/0',
+            'description' => 'ONT to delete locally',
+            'serial' => 'HWTC00000003',
+            'status' => 'Offline',
+        ]);
+        HuaweiServicePort::query()->create([
+            'service_port_id' => 1003,
+            'pon' => '0/2/0',
+            'pon_index' => '4194320384',
+            'ont_id' => 3,
+            'flow_type' => 'PPPoE',
+            'vlan' => 8,
+            'user_vlan' => '8',
+            'tag_transform' => 'translate',
+            'admin_status' => 'Enabled',
+            'oper_status' => 'Up',
+            'status' => 'Online',
+        ]);
+        $provisioning = $this->createMock(HuaweiOltProvisioningService::class);
+        $provisioning->expects($this->never())->method('deleteOnt');
+        $request = Request::create('/huwaiedashboard/onts', 'DELETE', [
+            'pon_index' => '4194320384',
+            'ont_id' => 3,
+            'confirm' => 1,
+            'delete_from_database' => 1,
+        ], [], [], [
+            'HTTP_ACCEPT' => 'application/json',
+            'HTTP_X_REQUESTED_WITH' => 'XMLHttpRequest',
+        ]);
+
+        $response = app(HuwaieSnmpController::class)->destroyOnt($request, $provisioning);
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame(true, $response->getData()->success);
+        $this->assertStringContainsString('database only', $response->getData()->message);
+        $this->assertDatabaseMissing('huawei_onts', ['id' => $ont->id]);
+        $this->assertDatabaseMissing('huawei_service_ports', [
+            'pon_index' => '4194320384',
+            'ont_id' => 3,
+        ]);
     }
 
     public function test_it_returns_json_after_successfully_deleting_a_service_port_for_ajax_requests(): void

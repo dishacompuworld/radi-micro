@@ -33,12 +33,19 @@
 
     @can('huwaie-discover-ont')
     <div id="add-ont" class="card mb-4">
-        <div class="card-header d-flex justify-content-between align-items-center">
+        <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
             <h5 class="mb-0">Detected new ONTs</h5>
-            <span class="text-muted small"><span id="discovered-ont-count">{{ count($discoveredOnts ?? []) }}</span> awaiting registration</span>
+            <div class="d-flex align-items-center gap-2">
+                <span class="text-muted small"><span id="discovered-ont-count">{{ count($discoveredOnts ?? []) }}</span> awaiting registration</span>
+                <button id="fetch-new-onts-button" class="btn btn-sm btn-outline-primary" type="button"
+                        data-url="{{ route('huwaie.onts.discover') }}" aria-controls="discovered-ont-rows">
+                    <i class="bx bx-search me-1"></i>Fetch new ONTs
+                </button>
+            </div>
         </div>
+        <div id="ont-discovery-feedback" class="alert d-none mx-3 mt-3 mb-0" role="status" aria-live="polite"></div>
         <div class="table-responsive">
-            <table class="table table-hover mb-0">
+            <table id="discovered-onts-table" class="table table-hover mb-0">
                 <thead>
                     <tr>
                         <th>PON</th>
@@ -48,41 +55,11 @@
                         <th></th>
                     </tr>
                 </thead>
-                <tbody>
-                    @forelse($discoveredOnts ?? [] as $candidate)
-                        <tr data-discovered-ont-row>
-                            <td>{{ $candidate['pon'] }}</td>
-                            <td class="fw-semibold">{{ $candidate['serial'] }}</td>
-                            <td colspan="3">
-                                <form method="POST" action="{{ route('huwaie.onts.store') }}" class="row g-2 align-items-center ont-add-form">
-                                    @csrf
-                                    <input type="hidden" name="serial" value="{{ $candidate['serial'] }}">
-                                    <div class="col-lg-5">
-                                        <select name="profile" class="form-select form-select-sm" required>
-                                            <option value="">Select profile and VLAN</option>
-                                            @foreach($serviceTemplates as $key => $template)
-                                                <option value="{{ $key }}" @selected(old('serial') === $candidate['serial'] && old('profile') === $key)>
-                                                    {{ $template['label'] }}
-                                                </option>
-                                            @endforeach
-                                        </select>
-                                    </div>
-                                    <div class="col-lg-5">
-                                        <input name="description" class="form-control form-control-sm" maxlength="32" pattern="[A-Za-z0-9 _.-]+" placeholder="ONT description" required>
-                                    </div>
-                                    <div class="col-lg-2">
-                                        <button class="btn btn-sm btn-primary w-100" type="submit">Add ONT</button>
-                                    </div>
-                                </form>
-                            </td>
-                        </tr>
-                    @empty
-                        <tr>
-                            <td colspan="5" class="text-center text-muted py-4">
-                                New ONTs appear here when Huawei discovery reports them.
-                            </td>
-                        </tr>
-                    @endforelse
+                <tbody id="discovered-ont-rows">
+                    @include('olt.partials.discovered-ont-rows', [
+                        'discoveredOnts' => $discoveredOnts ?? [],
+                        'serviceTemplates' => $serviceTemplates,
+                    ])
                 </tbody>
             </table>
         </div>
@@ -132,6 +109,11 @@
                 <button class="btn btn-sm btn-outline-primary" type="submit">
                     <i class="bx bx-refresh me-1"></i>Fetch ONTs
                 </button>
+                @if($ontsLastRefreshedAt)
+                    <div class="text-muted small mt-1 text-end">
+                        Last updated {{ \Illuminate\Support\Carbon::parse($ontsLastRefreshedAt)->format('Y-m-d H:i:s') }}
+                    </div>
+                @endif
             </form>
             @endcan
             @endif
@@ -171,7 +153,7 @@
                 <h5 class="modal-title" id="ont-delete-confirmation-title">Confirm ONT deletion</h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="No"></button>
             </div>
-            <div class="modal-body">Are you sure want to delete this ont and its service-port?</div>
+            <div class="modal-body" id="ont-delete-confirmation-message">Are you sure you want to delete this ONT and its service ports from the Huawei OLT?</div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-outline-secondary" id="cancel-ont-delete">No</button>
                 <button type="button" class="btn btn-danger" id="confirm-ont-delete">Yes</button>
@@ -373,6 +355,22 @@ function removeOntTableRow(row) {
         document.querySelectorAll('#huawei-onts-table tbody tr[data-ont-key]').length;
 }
 
+function setOntDeleteConfirmation(form, databaseFallback, message) {
+    const title = document.getElementById('ont-delete-confirmation-title');
+    const body = document.getElementById('ont-delete-confirmation-message');
+    const confirmButton = document.getElementById('confirm-ont-delete');
+    const cancelButton = document.getElementById('cancel-ont-delete');
+    const databaseFlag = form.querySelector('[name="delete_from_database"]');
+
+    databaseFlag.value = databaseFallback ? '1' : '0';
+    title.textContent = databaseFallback ? 'OLT removal unsuccessful' : 'Confirm ONT deletion';
+    body.textContent = databaseFallback
+        ? message + ' Do you want to delete the ONT and service-port records from this database anyway? This will not remove them from the Huawei OLT.'
+        : 'Are you sure you want to delete this ONT and its service ports from the Huawei OLT?';
+    confirmButton.textContent = databaseFallback ? 'Delete from database' : 'Yes';
+    cancelButton.textContent = databaseFallback ? 'Keep in database' : 'No';
+}
+
 document.addEventListener('DOMContentLoaded', function () {
     let ontTable = null;
     if (window.jQuery && jQuery.fn.DataTable && document.querySelector('#huawei-onts-table')) {
@@ -454,6 +452,8 @@ document.addEventListener('DOMContentLoaded', function () {
             const deleteButton = form.querySelector('button[type="submit"]');
             const restoreConfirmButton = setDeleteButtonLoading(confirmButton, 'Deleting');
             const restoreDeleteButton = setDeleteButtonLoading(deleteButton, 'Deleting');
+            let showDatabaseFallback = false;
+            let databaseFallbackMessage = '';
             ontDeleteInProgress = true;
             cancelButton.disabled = true;
             closeButton.disabled = true;
@@ -472,6 +472,14 @@ document.addEventListener('DOMContentLoaded', function () {
                     return {};
                 });
 
+                if (!response.ok && result.fallback_available === true) {
+                    showDatabaseFallback = true;
+                    databaseFallbackMessage = result.message || 'The OLT did not confirm deletion.';
+                    setOntDeleteConfirmation(form, true, databaseFallbackMessage);
+                    restoreDeleteButton();
+                    return;
+                }
+
                 if (!response.ok || result.success !== true) {
                     throw new Error(result.message || 'The ONT could not be deleted.');
                 }
@@ -486,19 +494,75 @@ document.addEventListener('DOMContentLoaded', function () {
             } finally {
                 ontDeleteInProgress = false;
                 restoreConfirmButton();
+                if (showDatabaseFallback && pendingOntDeleteForm === form) {
+                    setOntDeleteConfirmation(form, true, databaseFallbackMessage);
+                }
                 cancelButton.disabled = false;
                 closeButton.disabled = false;
             }
         });
         document.getElementById('cancel-ont-delete').addEventListener('click', function () {
+            if (pendingOntDeleteForm) {
+                setOntDeleteConfirmation(pendingOntDeleteForm, false);
+            }
             pendingOntDeleteForm = null;
             ontDeleteModal.hide();
         });
         deleteModalElement.addEventListener('hidden.bs.modal', function () {
             if (!ontDeleteInProgress) {
+                if (pendingOntDeleteForm) {
+                    setOntDeleteConfirmation(pendingOntDeleteForm, false);
+                }
                 pendingOntDeleteForm = null;
             }
         });
+    }
+});
+
+document.addEventListener('click', async function (event) {
+    const fetchButton = event.target.closest('#fetch-new-onts-button');
+    if (!fetchButton) {
+        return;
+    }
+
+    const originalContent = fetchButton.innerHTML;
+    const feedback = document.getElementById('ont-discovery-feedback');
+    fetchButton.disabled = true;
+    fetchButton.innerHTML = '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>Fetching...';
+    feedback.classList.add('d-none');
+    feedback.textContent = '';
+
+    try {
+        const response = await fetch(fetchButton.dataset.url, {
+            headers: {
+                'Accept': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+            },
+            credentials: 'same-origin',
+        });
+        const result = await response.json().catch(function () {
+            return {};
+        });
+
+        if (
+            !response.ok
+            || result.success !== true
+            || !Number.isInteger(result.count)
+            || typeof result.rows_html !== 'string'
+        ) {
+            throw new Error(result.message || 'New ONTs could not be fetched.');
+        }
+
+        const rows = document.getElementById('discovered-ont-rows');
+        const count = document.getElementById('discovered-ont-count');
+        rows.innerHTML = result.rows_html;
+        count.textContent = String(result.count);
+    } catch (error) {
+        feedback.className = 'alert alert-warning mx-3 mt-3 mb-0';
+        feedback.textContent = error.message || 'New ONTs could not be fetched.';
+    } finally {
+        fetchButton.disabled = false;
+        fetchButton.innerHTML = originalContent;
     }
 });
 
@@ -511,6 +575,7 @@ document.addEventListener('submit', async function (event) {
             return;
         }
 
+        setOntDeleteConfirmation(deleteForm, false);
         pendingOntDeleteForm = deleteForm;
         ontDeleteModal.show();
         return;
@@ -636,7 +701,8 @@ document.addEventListener('submit', async function (event) {
             document.getElementById('discovered-ont-count').textContent = remainingDiscovered;
             if (remainingDiscovered === 0) {
                 const emptyDiscoveredRow = document.createElement('tr');
-                emptyDiscoveredRow.innerHTML = '<td colspan="5" class="text-center text-muted py-4">New ONTs appear here when Huawei discovery reports them.</td>';
+                emptyDiscoveredRow.setAttribute('data-discovered-empty-row', '');
+                emptyDiscoveredRow.innerHTML = '<td colspan="5" class="text-center text-muted py-4">No new ONTs are waiting for registration. Fetch new ONTs to scan again.</td>';
                 discoveredBody.appendChild(emptyDiscoveredRow);
             }
 

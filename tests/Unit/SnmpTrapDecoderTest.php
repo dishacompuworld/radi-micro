@@ -80,6 +80,205 @@ class SnmpTrapDecoderTest extends TestCase
         );
     }
 
+    public function test_it_formats_huawei_ont_auto_find_without_exposing_credential(): void
+    {
+        $values = [
+            0, 4, 2, '192.168.1.50', 772841739, 28331, 771752089, 10,
+            '2026-12-08 03:40:13Z', 0, 2, 1, '47504F4E0062548C',
+            'credential-must-not-appear', '7ca96b62548d', '7ca96b62548d',
+            'SY-GPON-1000R-DONT', '--',
+        ];
+        $message = $this->formatHuaweiPayload($values);
+
+        $this->assertSame(
+            'event=ONT_AUTO_FIND; Unregistered ONT discovered at GPON 0/2/1'
+                .'; SN 47504F4E0062548C; MAC 7c:a9:6b:62:54:8d; model SY-GPON-1000R-DONT',
+            $message
+        );
+        $this->assertStringNotContainsString('credential-must-not-appear', $message);
+    }
+
+    public function test_it_formats_nokia_ont_auto_find_without_optional_identifier_or_password(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 4, 2, '192.168.1.50', 772841739, 28365, 771752089, 10,
+            '2026-12-08 04:35:04Z', 0, 2, 5, '414C434CB426C03B',
+            '0x44454641554C54000000', '', '', 'NOCLEICODEG2425GA', '--',
+        ]);
+
+        $this->assertSame(
+            'event=ONT_AUTO_FIND; Unregistered ONT discovered at GPON 0/2/5'
+                .'; SN 414C434CB426C03B; model G2425GA',
+            $message
+        );
+        $this->assertStringNotContainsString('44454641554C54', $message);
+    }
+
+    public function test_it_formats_tplink_ont_auto_find_with_loid_without_exposing_password(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 4, 2, '192.168.1.50', 772841739, 28353, 771752089, 10,
+            '2026-12-08 04:23:03Z', 0, 2, 5, '54504C4754BF84E8',
+            'password-must-not-appear', 'tplink', 'tplink', 'XC220-G3v', '--',
+        ]);
+
+        $this->assertSame(
+            'event=ONT_AUTO_FIND; Unregistered ONT discovered at GPON 0/2/5'
+                .'; SN 54504C4754BF84E8; LOID tplink; model XC220-G3v',
+            $message
+        );
+        $this->assertStringNotContainsString('password-must-not-appear', $message);
+    }
+
+    public function test_decoded_huawei_ont_auto_find_traps_redact_credentials_in_stored_varbinds(): void
+    {
+        $vendorOid = '1.3.6.1.4.1.2011.2.317';
+        $payload = [
+            0, 4, 2, '192.168.1.50', 772841739, 28331, 771752089, 10,
+            '2026-12-08 03:40:13Z', 0, 2, 1, '47504F4E0062548C',
+            'credential-must-not-appear', '7ca96b62548d', '7ca96b62548d',
+            'SY-GPON-1000R-DONT', '--',
+        ];
+        $bindings = $this->tlv(0x30,
+            $this->varbind('1.3.6.1.2.1.1.3.0', $this->tlv(0x43, "\x01"))
+            .$this->varbind('1.3.6.1.6.3.1.1.4.1.0', $this->tlv(0x06, $this->encodeOid($vendorOid)))
+            .implode('', array_map(
+                fn (string|int $value): string => $this->varbind(
+                    $vendorOid,
+                    is_int($value) ? $this->integer($value) : $this->tlv(0x04, $value),
+                ),
+                $payload,
+            ))
+        );
+        $pdu = $this->tlv(0xA7, $this->integer(1).$this->integer(0).$this->integer(0).$bindings);
+        $packet = $this->tlv(0x30, $this->integer(1).$this->tlv(0x04, 'community').$pdu);
+
+        $decoded = (new SnmpTrapDecoder)->decode($packet);
+
+        $this->assertSame('[redacted]', $decoded['varbinds'][15]['value']);
+        $this->assertStringNotContainsString('credential-must-not-appear', $decoded['message']);
+        $this->assertSame(
+            'event=ONT_AUTO_FIND; Unregistered ONT discovered at GPON 0/2/1'
+                .'; SN 47504F4E0062548C; MAC 7c:a9:6b:62:54:8d; model SY-GPON-1000R-DONT',
+            $decoded['message'],
+        );
+    }
+
+    public function test_decoded_tplink_ont_auto_find_traps_redact_password_varbind(): void
+    {
+        $vendorOid = '1.3.6.1.4.1.2011.2.317';
+        $payload = [
+            0, 4, 2, '192.168.1.50', 772841739, 28353, 771752089, 10,
+            '2026-12-08 04:23:03Z', 0, 2, 5, '54504C4754BF84E8',
+            'password-must-not-appear', 'tplink', 'tplink', 'XC220-G3v', '--',
+        ];
+        $bindings = $this->tlv(0x30,
+            $this->varbind('1.3.6.1.2.1.1.3.0', $this->tlv(0x43, "\x01"))
+            .$this->varbind('1.3.6.1.6.3.1.1.4.1.0', $this->tlv(0x06, $this->encodeOid($vendorOid)))
+            .implode('', array_map(
+                fn (string|int $value): string => $this->varbind(
+                    $vendorOid,
+                    is_int($value) ? $this->integer($value) : $this->tlv(0x04, $value),
+                ),
+                $payload,
+            ))
+        );
+        $pdu = $this->tlv(0xA7, $this->integer(1).$this->integer(0).$this->integer(0).$bindings);
+        $packet = $this->tlv(0x30, $this->integer(1).$this->tlv(0x04, 'community').$pdu);
+
+        $decoded = (new SnmpTrapDecoder)->decode($packet);
+
+        $this->assertSame('[redacted]', $decoded['varbinds'][15]['value']);
+        $this->assertStringNotContainsString('password-must-not-appear', $decoded['message']);
+        $this->assertStringContainsString('LOID tplink', $decoded['message']);
+    }
+
+    public function test_it_formats_huawei_ont_auto_find_details_without_exposing_credential(): void
+    {
+        $values = [
+            0, 3, 3, '192.168.1.50', 69, 0, 1, 0, 2, 1, '',
+            'credential-must-not-appear', 2018529102, 'Z331.1A', 'V3.0.5',
+            'SY-GPON-1000R-DONT', '7ca96b62548d', '7ca96b62548d',
+            '', 1, '', '??????',
+        ];
+        $message = $this->formatHuaweiPayload($values);
+
+        $this->assertSame(
+            'event=ONT_AUTO_FIND_DETAILS; Auto-find ONT details at GPON 0/2/1'
+                .'; vendor xPON; hardware Z331.1A; firmware V3.0.5; model SY-GPON-1000R-DONT'
+                .'; MAC 7c:a9:6b:62:54:8d',
+            $message
+        );
+        $this->assertStringNotContainsString('credential-must-not-appear', $message);
+    }
+
+    public function test_it_formats_tplink_ont_auto_find_details_with_loid_without_exposing_password(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 3, 3, '192.168.1.50', 69, 0, 1, 0, 2, 5, '',
+            'password-must-not-appear', 1414548551, 'V2', 'V1.7-0.8.0',
+            'XC220-G3v', 'tplink', 'tplink', '', 1, '', '??????',
+        ]);
+
+        $this->assertSame(
+            'event=ONT_AUTO_FIND_DETAILS; Auto-find ONT details at GPON 0/2/5'
+                .'; vendor TPLG; hardware V2; firmware V1.7-0.8.0; model XC220-G3v; LOID tplink',
+            $message
+        );
+        $this->assertStringNotContainsString('password-must-not-appear', $message);
+    }
+
+    public function test_it_formats_nokia_ont_auto_find_details_without_optional_loid(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 3, 3, '192.168.1.50', 69, 0, 1, 0, 2, 5, '',
+            'password-must-not-appear', 1095517004, '3FE48299DEAC01', '3FE49362IJHK51',
+            'NOCLEICODEG2425GA', '', '', '', 1, '', '??????',
+        ]);
+
+        $this->assertSame(
+            'event=ONT_AUTO_FIND_DETAILS; Auto-find ONT details at GPON 0/2/5'
+                .'; vendor ALCL; hardware 3FE48299DEAC01; firmware 3FE49362IJHK51; model G2425GA',
+            $message
+        );
+        $this->assertStringNotContainsString('password-must-not-appear', $message);
+    }
+
+    public function test_decoded_huawei_ont_auto_find_details_redact_credentials_in_varbinds(): void
+    {
+        $vendorOid = '1.3.6.1.4.1.2011.2.317';
+        $payload = [
+            0, 3, 3, '192.168.1.50', 69, 0, 1, 0, 2, 1, '',
+            'credential-must-not-appear', 2018529102, 'Z331.1A', 'V3.0.5',
+            'SY-GPON-1000R-DONT', '7ca96b62548d', '7ca96b62548d',
+            '', 1, '', '??????',
+        ];
+        $bindings = $this->tlv(0x30,
+            $this->varbind('1.3.6.1.2.1.1.3.0', $this->tlv(0x43, "\x01"))
+            .$this->varbind('1.3.6.1.6.3.1.1.4.1.0', $this->tlv(0x06, $this->encodeOid($vendorOid)))
+            .implode('', array_map(
+                fn (string|int $value): string => $this->varbind(
+                    $vendorOid,
+                    is_int($value) ? $this->integer($value) : $this->tlv(0x04, $value),
+                ),
+                $payload,
+            ))
+        );
+        $pdu = $this->tlv(0xA7, $this->integer(1).$this->integer(0).$this->integer(0).$bindings);
+        $packet = $this->tlv(0x30, $this->integer(1).$this->tlv(0x04, 'community').$pdu);
+
+        $decoded = (new SnmpTrapDecoder)->decode($packet);
+
+        $this->assertSame('[redacted]', $decoded['varbinds'][13]['value']);
+        $this->assertStringNotContainsString('credential-must-not-appear', $decoded['message']);
+        $this->assertSame(
+            'event=ONT_AUTO_FIND_DETAILS; Auto-find ONT details at GPON 0/2/1'
+                .'; vendor xPON; hardware Z331.1A; firmware V3.0.5; model SY-GPON-1000R-DONT'
+                .'; MAC 7c:a9:6b:62:54:8d',
+            $decoded['message'],
+        );
+    }
+
     public function test_it_formats_textual_huawei_event_fields_as_readable_details(): void
     {
         $vendorOid = '1.3.6.1.4.1.2011.2.317';
@@ -142,8 +341,12 @@ class SnmpTrapDecoderTest extends TestCase
         $ontOfflinePayload = [
             0, 3, 3, '192.168.1.50', 697, -100645888, 13, 0, '0',
         ];
+        $ontOfflineEmptyReasonPayload = [
+            0, 3, 3, '192.168.1.50', 697, -100646400, 3, 0, '',
+        ];
         $offlineVarbinds = $this->huaweiVarbinds($offlinePayload);
         $ontOfflineVarbinds = $this->huaweiVarbinds($ontOfflinePayload);
+        $ontOfflineEmptyReasonVarbinds = $this->huaweiVarbinds($ontOfflineEmptyReasonPayload);
 
         $offline = $decoder->formatTrapMessage('SNMPv2c', '1.3.6.1.4.1.2011.2.317', $offlineVarbinds, 'SamidhaFTTHUtkarsha');
         $online = $this->formatHuaweiPayload($onlinePayload, 'SamidhaFTTHUtkarsha');
@@ -152,6 +355,11 @@ class SnmpTrapDecoderTest extends TestCase
             '1.3.6.1.4.1.2011.2.317',
             $ontOfflineVarbinds,
             'Customer Description',
+        );
+        $ontOfflineEmptyReason = $decoder->formatTrapMessage(
+            'SNMPv2c',
+            '1.3.6.1.4.1.2011.2.317',
+            $ontOfflineEmptyReasonVarbinds,
         );
 
         $this->assertSame(
@@ -173,6 +381,40 @@ class SnmpTrapDecoderTest extends TestCase
         $this->assertSame(
             ['pon' => '0/2/4', 'ont_id' => 13, 'status' => 'Offline'],
             $decoder->huaweiRunState('1.3.6.1.4.1.2011.2.317', $ontOfflineVarbinds),
+        );
+        $this->assertSame(
+            'event=ONT_OFFLINE; ONT 3 is Offline at GPON 0/2/2',
+            $ontOfflineEmptyReason
+        );
+        $this->assertSame(
+            ['pon' => '0/2/2', 'ont_id' => 3, 'status' => 'Offline'],
+            $decoder->huaweiRunState('1.3.6.1.4.1.2011.2.317', $ontOfflineEmptyReasonVarbinds),
+        );
+    }
+
+    public function test_it_formats_and_tracks_huawei_ont_registration_event_675(): void
+    {
+        $decoder = new SnmpTrapDecoder;
+        $payload = [
+            0, 3, 3, '192.168.1.50', 675, -100646656, 10, 0, 0,
+            2018529102, 'SY-GPON-1000R-DONT', 'V3.0.5', 2, -1, 1, 1, '', 1, '', '', '',
+        ];
+        $varbinds = $this->huaweiVarbinds($payload);
+
+        $this->assertSame(
+            'event=ONT_ONLINE; ONT Online: SY-GPON-1000R-DONT recovered at 0/2/1 ONT-ID 10',
+            $decoder->formatTrapMessage('SNMPv2c', '1.3.6.1.4.1.2011.2.317', $varbinds),
+        );
+        $this->assertSame(
+            [
+                'pon' => '0/2/1',
+                'ont_id' => 10,
+                'status' => 'Online',
+                'vendor' => 'xPON',
+                'model' => 'SY-GPON-1000R-DONT',
+                'firmware_version' => 'V3.0.5',
+            ],
+            $decoder->huaweiRunState('1.3.6.1.4.1.2011.2.317', $varbinds),
         );
     }
 
@@ -425,18 +667,75 @@ class SnmpTrapDecoderTest extends TestCase
         );
     }
 
+    public function test_it_formats_huawei_ont_added_by_internal_nms_audit(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 7, 15, '192.168.1.50', 83, '0.0.0.0', 1, -100646656, 10,
+            1, '', '????????????????????????????????????', '', 'AvinashRajupoteONU',
+            -1, -1, 1, 'DEFAULT-LINE-PROFILE', 'ONU',
+        ]);
+
+        $this->assertSame(
+            'event=ONT_ADDED; ONT added successfully: ONT 10 (AvinashRajupoteONU) at GPON 0/2/1'
+                .'; line profile DEFAULT-LINE-PROFILE; service profile ONU; '
+                .'source SNMP/internal OLT process (reported IP 0.0.0.0)',
+            $message
+        );
+        $this->assertStringNotContainsString('????????????????', $message);
+    }
+
+    public function test_it_formats_huawei_ont_wan_profile_removal_audit(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 7, 15, '192.168.1.50', 83, '192.168.1.10', 3, -100646656, 10,
+            -1, '????????', '????????????????????????????????????', '', '', -1, -1,
+            -1, '', '', '', '', '', -1, '', '', '', -1, -1, -1,
+        ]);
+
+        $this->assertSame(
+            'event=ONT_WAN_PROFILE_REMOVED; ONT WAN configuration removed successfully: '
+                .'ONT 10 at GPON 0/2/1; WAN index cleared; NMS 192.168.1.10',
+            $message
+        );
+    }
+
+    public function test_it_formats_huawei_ont_line_profile_applied_audit(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 7, 15, '192.168.1.50', 15, '0.0.0.0', 1, 24, 1, 65535,
+            0, 2, 1, 10, 1, 4, 11, -1,
+        ]);
+
+        $this->assertSame(
+            'event=ONT_LINE_PROFILE_APPLIED; ONT line-profile applied successfully: profile 24'
+                .'; ONT 10 at GPON 0/2/1; T-CONT 1; GEM port 4; DBA profile 11; NMS 0.0.0.0',
+            $message
+        );
+    }
+
     public function test_it_formats_huawei_service_port_configuration_audit(): void
     {
         $message = $this->formatHuaweiPayload([
             0, 7, 15, '183.87.185.142', 421, '192.168.1.10', 173, '?@??', 2, 1, -1,
             -1, '', '', -1, -1, 1023, 'SankethJagdambaFtth', '', 1, 8,
         ]);
+        $internalChange = $this->formatHuaweiPayload([
+            0, 7, 15, '192.168.1.50', 421, '0.0.0.0', 24, '?@??', 1, 1, -1,
+            -1, '', '', -1, -1, 1023, 'AvinashRajupoteONU', '', 1, 11,
+        ]);
 
         $this->assertSame(
             'event=SERVICE_PORT_CONFIG_APPLIED; Service-port 173 configuration applied successfully: VLAN 1023'
                 .'; description SankethJagdambaFtth; ONT/service index 1; GEM port 8'
-                .'; PON identifier raw value ?@?? (not decoded); NMS 192.168.1.10',
+                .'; PON identifier raw value ?@?? (not decoded); source NMS 192.168.1.10',
             $message
+        );
+        $this->assertSame(
+            'event=SERVICE_PORT_CONFIG_CHANGE; Service-port 24 configuration event: VLAN 1023'
+                .'; description AvinashRajupoteONU; ONT/service index 1; GEM port 11'
+                .'; PON identifier raw value ?@?? (not decoded); source SNMP/internal OLT process'
+                .' (reported IP 0.0.0.0)',
+            $internalChange
         );
     }
 

@@ -165,6 +165,7 @@ class SnmpTrapDecoder
                 break;
             }
         }
+        $varbinds = $this->redactSensitiveHuaweiVarbinds($trapOid, $varbinds);
 
         return [
             'version' => 'SNMPv2c',
@@ -226,6 +227,7 @@ class SnmpTrapDecoder
             : ($genericTrap >= 0 && $genericTrap <= 5
                 ? '1.3.6.1.6.3.1.1.5.'.($genericTrap + 1)
                 : $enterpriseOid);
+        $varbinds = $this->redactSensitiveHuaweiVarbinds($trapOid, $varbinds);
 
         return [
             'version' => 'SNMPv1',
@@ -352,6 +354,92 @@ class SnmpTrapDecoder
     {
         $values = array_column($details, 'value');
 
+        $onlineRegistration = $this->huaweiOnlineRegistrationFromValues($values);
+        if ($onlineRegistration !== null) {
+            $ontName = trim((string) $ontName);
+            $identity = $ontName !== ''
+                ? $ontName.' ('.$onlineRegistration['model'].')'
+                : $onlineRegistration['model'];
+
+            return 'event=ONT_ONLINE; ONT Online: '.$identity.' recovered at '
+                .$onlineRegistration['pon'].' ONT-ID '.$onlineRegistration['ont_id'];
+        }
+
+        if ($this->isHuaweiOntAutoFindDetailsValues($values)) {
+            $pon = $values[7].'/'.$values[8].'/'.$values[9];
+            $vendor = $this->decodeHuaweiVendor($values[12]);
+            $model = trim((string) preg_replace('/\ANOCLEICODE/i', '', trim($values[15])));
+            $identifierValue = trim($values[16]);
+            $identifier = '';
+            if ($identifierValue !== '') {
+                $identifier = preg_match('/\A[0-9a-f]{12}\z/i', $identifierValue) === 1
+                    ? '; MAC '.implode(':', str_split(strtolower($identifierValue), 2))
+                    : '; LOID '.$identifierValue;
+            }
+
+            return 'event=ONT_AUTO_FIND_DETAILS; Auto-find ONT details at GPON '.$pon
+                .'; vendor '.$vendor.'; hardware '.$values[13].'; firmware '.$values[14]
+                .'; model '.$model.$identifier;
+        }
+
+        if ($this->isHuaweiOntAutoFindValues($values)) {
+            $pon = $values[9].'/'.$values[10].'/'.$values[11];
+            $identifierValue = trim($values[14]);
+            $identifier = '';
+            if ($identifierValue !== '') {
+                $identifier = preg_match('/\A[0-9a-f]{12}\z/i', $identifierValue) === 1
+                    ? '; MAC '.implode(':', str_split(strtolower($identifierValue), 2))
+                    : '; LOID '.$identifierValue;
+            }
+            $tag = trim($values[17]);
+            $tagSuffix = $tag !== '' && $tag !== '--' ? '; tag '.$tag : '';
+            $model = trim((string) preg_replace('/\ANOCLEICODE/i', '', trim($values[16])));
+
+            return 'event=ONT_AUTO_FIND; Unregistered ONT discovered at GPON '.$pon
+                .'; SN '.$values[12].$identifier.'; model '.$model.$tagSuffix;
+        }
+
+        if (
+            count($values) >= 18
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 7
+            && ($values[2] ?? null) === 15
+            && is_string($values[3] ?? null)
+            && filter_var($values[3], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && ($values[4] ?? null) === 15
+            && is_string($values[5] ?? null)
+            && filter_var($values[5], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && is_int($values[6] ?? null)
+            && is_int($values[7] ?? null)
+            && $values[7] >= 0
+            && is_int($values[10] ?? null)
+            && $values[10] >= 0
+            && is_int($values[11] ?? null)
+            && $values[11] >= 0
+            && $values[11] <= 15
+            && is_int($values[12] ?? null)
+            && $values[12] >= 0
+            && $values[12] <= 15
+            && is_int($values[13] ?? null)
+            && $values[13] >= 0
+            && $values[13] <= 254
+            && is_int($values[14] ?? null)
+            && $values[14] >= 0
+            && is_int($values[15] ?? null)
+            && $values[15] >= 0
+            && is_int($values[16] ?? null)
+            && $values[16] >= 0
+        ) {
+            $succeeded = $values[6] === 1;
+            $event = $succeeded ? 'ONT_LINE_PROFILE_APPLIED' : 'ONT_LINE_PROFILE_CONFIG_CHANGE';
+            $operation = $succeeded ? 'applied successfully' : 'configuration audit';
+
+            return 'event='.$event.'; ONT line-profile '.$operation.': profile '.$values[7]
+                .'; ONT '.$values[13].' at GPON '.$values[10].'/'.$values[11].'/'.$values[12]
+                .'; T-CONT '.$values[14].'; GEM port '.$values[15].'; DBA profile '.$values[16]
+                .'; NMS '.$values[5];
+        }
+
         if (
             count($values) >= 19
             && ($values[0] ?? null) === 0
@@ -362,17 +450,42 @@ class SnmpTrapDecoder
             && ($values[4] ?? null) === 83
             && is_string($values[5] ?? null)
             && filter_var($values[5], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
-            && ($values[6] ?? null) === 2
+            && in_array($values[6] ?? null, [1, 2, 3], true)
             && ($pon = $this->decodeHuaweiGponIfIndex($values[7] ?? '')) !== null
             && is_int($values[8] ?? null)
             && $values[8] >= 0
             && $values[8] <= 254
             && is_int($values[9] ?? null)
-            && $values[9] >= 0
+            && (($values[6] === 3 && $values[9] === -1) || ($values[6] !== 3 && $values[9] >= 0))
             && is_string($values[13] ?? null)
             && is_string($values[17] ?? null)
             && is_string($values[18] ?? null)
         ) {
+            $source = $values[5] === '0.0.0.0'
+                ? 'source SNMP/internal OLT process (reported IP 0.0.0.0)'
+                : 'NMS '.$values[5];
+
+            if ($values[6] === 1) {
+                $description = trim($values[13]);
+                $identity = 'ONT '.$values[8].($description === '' ? '' : ' ('.$description.')');
+                $profiles = [];
+                if (trim($values[17]) !== '') {
+                    $profiles[] = 'line profile '.trim($values[17]);
+                }
+                if (trim($values[18]) !== '') {
+                    $profiles[] = 'service profile '.trim($values[18]);
+                }
+                $profileDetails = $profiles === [] ? '' : '; '.implode('; ', $profiles);
+
+                return 'event=ONT_ADDED; ONT added successfully: '.$identity.' at GPON '.$pon
+                    .$profileDetails.'; '.$source;
+            }
+
+            if ($values[6] === 3) {
+                return 'event=ONT_WAN_PROFILE_REMOVED; ONT WAN configuration removed successfully: '
+                    .'ONT '.$values[8].' at GPON '.$pon.'; WAN index cleared; '.$source;
+            }
+
             $description = trim($values[13]);
             $identity = 'ONT '.$values[8].($description === '' ? '' : ' ('.$description.')');
             $wanProfile = trim($values[17]);
@@ -388,7 +501,7 @@ class SnmpTrapDecoder
 
             return 'event=ONT_WAN_PROFILE_APPLIED; ONT WAN configuration applied successfully: '
                 .$identity.' at GPON '.$pon.'; WAN '.$values[9].$profileDetails
-                .'; NMS '.$values[5];
+                .'; '.$source;
         }
 
         if (
@@ -418,11 +531,14 @@ class SnmpTrapDecoder
             $succeeded = $values[8] === 2;
             $event = $succeeded ? 'SERVICE_PORT_CONFIG_APPLIED' : 'SERVICE_PORT_CONFIG_CHANGE';
             $operation = $succeeded ? 'configuration applied successfully' : 'configuration event';
+            $source = $values[5] === '0.0.0.0'
+                ? 'SNMP/internal OLT process (reported IP 0.0.0.0)'
+                : 'NMS '.$values[5];
 
             return 'event='.$event.'; Service-port '.$values[6]
                 .' '.$operation.': VLAN '.$values[16].$descriptionText
                 .'; ONT/service index '.$values[19].'; GEM port '.$values[20]
-                .'; PON identifier raw value '.$values[7].' (not decoded); NMS '.$values[5];
+                .'; PON identifier raw value '.$values[7].' (not decoded); source '.$source;
         }
 
         if (
@@ -861,6 +977,103 @@ class SnmpTrapDecoder
         return null;
     }
 
+    private function isHuaweiOntAutoFindValues(array $values): bool
+    {
+        return count($values) >= 18
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 4
+            && ($values[2] ?? null) === 2
+            && is_string($values[3] ?? null)
+            && filter_var($values[3], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && ($values[6] ?? null) === 771752089
+            && ($values[7] ?? null) === 10
+            && $this->isHuaweiTimestamp($values[8] ?? null)
+            && is_int($values[9] ?? null)
+            && $values[9] >= 0
+            && is_int($values[10] ?? null)
+            && $values[10] >= 0
+            && $values[10] <= 15
+            && is_int($values[11] ?? null)
+            && $values[11] >= 0
+            && $values[11] <= 15
+            && is_string($values[12] ?? null)
+            && preg_match('/\A[0-9a-f]{16}\z/i', $values[12]) === 1
+            && is_string($values[14] ?? null)
+            && is_string($values[15] ?? null)
+            && is_string($values[16] ?? null)
+            && $values[16] !== ''
+            && is_string($values[17] ?? null);
+    }
+
+    private function isHuaweiOntAutoFindDetailsValues(array $values): bool
+    {
+        return count($values) >= 18
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 3
+            && ($values[2] ?? null) === 3
+            && is_string($values[3] ?? null)
+            && filter_var($values[3], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && ($values[4] ?? null) === 69
+            && ($values[5] ?? null) === 0
+            && ($values[6] ?? null) === 1
+            && is_int($values[7] ?? null)
+            && $values[7] >= 0
+            && is_int($values[8] ?? null)
+            && $values[8] >= 0
+            && $values[8] <= 15
+            && is_int($values[9] ?? null)
+            && $values[9] >= 0
+            && $values[9] <= 15
+            && is_string($values[10] ?? null)
+            && is_string($values[11] ?? null)
+            && is_int($values[12] ?? null)
+            && $this->decodeHuaweiVendor($values[12]) !== null
+            && is_string($values[13] ?? null)
+            && is_string($values[14] ?? null)
+            && is_string($values[15] ?? null)
+            && $values[15] !== ''
+            && is_string($values[16] ?? null)
+            && is_string($values[17] ?? null);
+    }
+
+    private function redactSensitiveHuaweiVarbinds(string $trapOid, array $varbinds): array
+    {
+        if ($trapOid !== self::HUAWEI_MA5800_X2_OID) {
+            return $varbinds;
+        }
+
+        $detailIndexes = [];
+        $values = [];
+        foreach ($varbinds as $index => $varbind) {
+            if (in_array($varbind['oid'] ?? null, [self::SYS_UPTIME_OID, self::SNMP_TRAP_OID], true)) {
+                continue;
+            }
+            $detailIndexes[] = $index;
+            $values[] = $varbind['value'] ?? null;
+        }
+
+        if (
+            count($values) >= 14
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 4
+            && ($values[2] ?? null) === 2
+            && ($values[6] ?? null) === 771752089
+        ) {
+            $varbinds[$detailIndexes[13]]['value'] = '[redacted]';
+        }
+        if (
+            count($values) >= 12
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 3
+            && ($values[2] ?? null) === 3
+            && ($values[4] ?? null) === 69
+        ) {
+            $varbinds[$detailIndexes[11]]['value'] = '[redacted]';
+        }
+
+        return $varbinds;
+    }
+
     /**
      * @return array{pon: string, ont_id: int}|null
      */
@@ -913,13 +1126,18 @@ class SnmpTrapDecoder
             && $values[6] >= 0
             && $values[6] <= 254
             && ($values[7] ?? null) === 0
-            && in_array($values[8] ?? null, [0, '0'], true)
+            && in_array($values[8] ?? null, [0, '0', ''], true)
         ) {
             return [
                 'pon' => $offlinePon,
                 'ont_id' => $values[6],
                 'status' => 'Offline',
             ];
+        }
+
+        $onlineRegistration = $this->huaweiOnlineRegistrationFromValues($values);
+        if ($onlineRegistration !== null) {
+            return $onlineRegistration;
         }
 
         $pon = $this->decodeHuaweiGponIfIndex($values[7] ?? '');
@@ -959,6 +1177,46 @@ class SnmpTrapDecoder
             'pon' => $pon,
             'ont_id' => $values[8],
             'status' => $values[9] === 1 ? 'Online' : 'Offline',
+        ];
+    }
+
+    /**
+     * @return array{pon: string, ont_id: int, status: 'Online', vendor: string, model: string, firmware_version: string}|null
+     */
+    private function huaweiOnlineRegistrationFromValues(array $values): ?array
+    {
+        if (
+            count($values) < 12
+            || ($values[0] ?? null) !== 0
+            || ($values[1] ?? null) !== 3
+            || ($values[2] ?? null) !== 3
+            || ! is_string($values[3] ?? null)
+            || filter_var($values[3], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false
+            || ($values[4] ?? null) !== 675
+            || ! is_int($values[5] ?? null)
+            || ($pon = $this->decodeHuaweiGponIfIndex($values[5])) === null
+            || ! is_int($values[6] ?? null)
+            || $values[6] < 0
+            || $values[6] > 254
+            || ($values[7] ?? null) !== 0
+            || ($values[8] ?? null) !== 0
+            || ! is_int($values[9] ?? null)
+            || ($vendor = $this->decodeHuaweiVendor($values[9])) === null
+            || ! is_string($values[10] ?? null)
+            || trim($values[10]) === ''
+            || ! is_string($values[11] ?? null)
+            || trim($values[11]) === ''
+        ) {
+            return null;
+        }
+
+        return [
+            'pon' => $pon,
+            'ont_id' => $values[6],
+            'status' => 'Online',
+            'vendor' => $vendor,
+            'model' => trim($values[10]),
+            'firmware_version' => trim($values[11]),
         ];
     }
 

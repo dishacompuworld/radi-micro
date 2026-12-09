@@ -28,7 +28,8 @@
             class="{{ $ont['rx_power_dbm'] <= -26 ? 'text-danger' : 'text-success' }}"
         @endif
     >{{ $ont['rx_power'] ?? '—' }}</td>
-    <td data-ont-last-activity>{{ $ont['last_activity'] ?? '—' }}</td>
+    @php($lastActivity = $ont['last_activity'] ?? null)
+    <td data-ont-last-activity>{{ $lastActivity ? \Illuminate\Support\Carbon::parse($lastActivity)->format('Y-m-d H:i:s') : '—' }}</td>
     @unless($readOnly ?? false)
     <td>
         <div class="d-inline-flex align-items-center gap-1">
@@ -72,6 +73,7 @@
                 <input type="hidden" name="pon_index" value="{{ $ont['pon_index'] }}">
                 <input type="hidden" name="ont_id" value="{{ $ont['id'] }}">
                 <input type="hidden" name="confirm" value="1">
+                <input type="hidden" name="delete_from_database" value="0">
                 <button class="btn btn-sm btn-outline-danger ont-action-button" type="submit" title="Delete ONT" aria-label="Delete ONT">
                     <i class="bx bx-trash"></i>
                 </button>

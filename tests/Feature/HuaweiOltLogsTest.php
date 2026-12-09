@@ -127,6 +127,45 @@ class HuaweiOltLogsTest extends TestCase
         }
     }
 
+    public function test_ont_add_and_auto_find_events_are_classified_as_success(): void
+    {
+        $syslogPath = tempnam(sys_get_temp_dir(), 'huawei-olt-syslog-');
+        $trapPath = tempnam(sys_get_temp_dir(), 'huawei-olt-traps-');
+        $this->assertNotFalse($syslogPath);
+        $this->assertNotFalse($trapPath);
+
+        try {
+            $autoFind = 'event=ONT_AUTO_FIND; Unregistered ONT discovered at GPON 0/2/1; SN example';
+            $autoFindDetails = 'event=ONT_AUTO_FIND_DETAILS; Auto-find ONT details at GPON 0/2/1; model example';
+            $ontAdded = 'event=ONT_ADDED; ONT added successfully: ONT 10 at GPON 0/2/1';
+            file_put_contents(
+                $syslogPath,
+                '[2026-12-08 18:15:00] 192.168.1.50:514 '.$autoFind.PHP_EOL
+                    .'[2026-12-08 18:15:01] 192.168.1.50:514 '.$autoFindDetails.PHP_EOL
+                    .'[2026-12-08 18:15:02] 192.168.1.50:514 '.$ontAdded.PHP_EOL
+            );
+            file_put_contents($trapPath, '');
+            config()->set('huawei_olt.syslog.path', $syslogPath);
+            config()->set('huawei_olt.traps.path', $trapPath);
+            URL::forceRootUrl('http://localhost');
+            $this->actingAs(new User);
+
+            $this->get(route('huwaie.logs.recent'))
+                ->assertOk()
+                ->assertJsonCount(3, 'logs')
+                ->assertJsonPath('logs.0.category', 'success')
+                ->assertJsonPath('logs.1.category', 'success')
+                ->assertJsonPath('logs.2.category', 'success');
+        } finally {
+            if (is_file($syslogPath)) {
+                unlink($syslogPath);
+            }
+            if (is_file($trapPath)) {
+                unlink($trapPath);
+            }
+        }
+    }
+
     public function test_board_hardware_alarm_messages_are_classified_as_critical(): void
     {
         $syslogPath = tempnam(sys_get_temp_dir(), 'huawei-olt-syslog-');
@@ -348,7 +387,7 @@ class HuaweiOltLogsTest extends TestCase
                     'logs.0.message',
                     'event=SERVICE_PORT_CONFIG_APPLIED; Service-port 173 configuration applied successfully: VLAN 1023'
                         .'; description SankethJagdambaFtth; ONT/service index 1; GEM port 8'
-                        .'; PON identifier raw value ?@?? (not decoded); NMS 192.168.1.10'
+                        .'; PON identifier raw value ?@?? (not decoded); source NMS 192.168.1.10'
                 );
         } finally {
             if (is_file($syslogPath)) {

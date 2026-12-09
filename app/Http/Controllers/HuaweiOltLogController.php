@@ -317,7 +317,7 @@ class HuaweiOltLogController extends Controller
         ) {
             return 'informational';
         }
-        if (preg_match('/event=(?:LOGIN_SUCCESS|ONT_ONLINE|ONT_WAN_PROFILE_APPLIED|SERVICE_PORT_CONFIG_APPLIED|RECOVERED|CONFIG_SAVE_COMPLETED|DYING_GASP_CLEARED|LOS_CLEARED|OPTICAL_LOW_CLEARED|SIGNAL_DEGRADE_CLEARED)\b/i', $message)) {
+        if (preg_match('/event=(?:LOGIN_SUCCESS|ONT_ONLINE|ONT_ADDED|ONT_AUTO_FIND|ONT_AUTO_FIND_DETAILS|ONT_LINE_PROFILE_APPLIED|ONT_WAN_PROFILE_APPLIED|ONT_WAN_PROFILE_REMOVED|SERVICE_PORT_CONFIG_APPLIED|RECOVERED|CONFIG_SAVE_COMPLETED|DYING_GASP_CLEARED|LOS_CLEARED|OPTICAL_LOW_CLEARED|SIGNAL_DEGRADE_CLEARED)\b/i', $message)) {
             return 'success';
         }
         if (preg_match('/event=(?:ONT_OFFLINE|ONT_LOSI|DYING_GASP|ROGUE_ONT|BOARD_HARDWARE_ALARM)\b/i', $message)) {
@@ -332,7 +332,7 @@ class HuaweiOltLogController extends Controller
         if (preg_match('/event=OPTICAL_LOW\b/i', $message)) {
             return 'warning';
         }
-        if (preg_match('/event=(?:LOGOUT|SSH_SESSION_OPEN|CONFIG_SAVE_STARTED|SYSTEM_STATE_CHANGE|SERVICE_PORT_CONFIG_CHANGE|UNI_LINK_UP|UNI_LINK_DOWN)\b/i', $message)) {
+        if (preg_match('/event=(?:LOGOUT|SSH_SESSION_OPEN|CONFIG_SAVE_STARTED|SYSTEM_STATE_CHANGE|ONT_LINE_PROFILE_CONFIG_CHANGE|SERVICE_PORT_CONFIG_CHANGE|UNI_LINK_UP|UNI_LINK_DOWN)\b/i', $message)) {
             return 'informational';
         }
         if (preg_match('/\blinkDown\b/i', $message)) {
