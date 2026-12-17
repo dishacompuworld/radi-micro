@@ -45,6 +45,7 @@
                     <button type="button"
                             class="btn btn-sm {{ $ponIsActive ? 'btn-success' : 'btn-outline-secondary' }} huawei-pon-filter"
                             data-pon-index="{{ $ponIndex }}" data-pon-name="{{ $pon }}"
+                            data-rows-url="{{ route('huwaie.service-ports.by-pon', ['ponIndex' => $ponIndex]) }}"
                             data-pon-active="{{ $ponIsActive ? 'true' : 'false' }}"
                             @if($ponStatusKnown && !$ponIsActive) disabled @endif
                             aria-label="Filter service ports by PON {{ $pon }}{{ $ponStatusKnown ? ($ponIsActive ? ', active with an online ONT' : ', no online ONT detected') : '' }}"
@@ -89,70 +90,7 @@
                     </tr>
                 </thead>
                 <tbody>
-                    @foreach($servicePorts as $servicePort)
-                        <tr class="text-center text-nowrap" data-pon-name="{{ $servicePort['pon'] }}">
-                            <td>{{ $servicePort['id'] }}</td>
-                            <td>{{ $servicePort['pon'] }}</td>
-                            <td>{{ $servicePort['ont_id'] }}</td>
-                            <td>{{ $servicePort['vlan'] }}</td>
-                            <td>{{ $servicePort['user_vlan'] }}</td>
-                            <td>{{ $servicePort['tag_transform'] }}</td>
-                            <td class="text-start" title="{{ $servicePort['description'] }}">
-                                {{ $servicePort['description'] !== '' ? $servicePort['description'] : '—' }}
-                            </td>
-                            <td>
-                                <span class="badge bg-label-{{ $servicePort['status'] === 'Active' ? 'success' : ($servicePort['status'] === 'Not in service' ? 'secondary' : 'warning') }}">
-                                    {{ $servicePort['admin_status'] }}
-                                </span>
-                            </td>
-                            <td>
-                                <span class="badge bg-label-{{ $servicePort['oper_status'] === 'Up' ? 'success' : ($servicePort['oper_status'] === 'Down' ? 'secondary' : 'warning') }}">
-                                    {{ $servicePort['oper_status'] }}
-                                </span>
-                            </td>
-                            <td>
-                                @if($servicePort['pon_index'] !== null && $servicePort['flow_type'] === 'GPON')
-                                    @hasanyrole('admin|super-admin')
-                                        <div class="d-inline-flex align-items-center justify-content-center gap-1">
-                                            @if(in_array($servicePort['status'], ['Active', 'Not in service'], true))
-                                                <form method="POST" action="{{ route('huwaie.service-ports.status') }}" class="m-0">
-                                                    @csrf
-                                                    <input type="hidden" name="service_port_id" value="{{ $servicePort['id'] }}">
-                                                    <input type="hidden" name="pon_index" value="{{ $servicePort['pon_index'] }}">
-                                                    <input type="hidden" name="ont_id" value="{{ $servicePort['ont_id'] }}">
-                                                    <input type="hidden" name="action" value="{{ $servicePort['status'] === 'Active' ? 'deactivate' : 'activate' }}">
-                                                    <button type="submit"
-                                                            class="btn btn-sm text-nowrap {{ $servicePort['status'] === 'Active' ? 'btn-outline-warning' : 'btn-outline-success' }}"
-                                                            title="{{ $servicePort['status'] === 'Active' ? 'Deactivate service port' : 'Activate service port' }}"
-                                                            aria-label="{{ $servicePort['status'] === 'Active' ? 'Deactivate service port' : 'Activate service port' }}">
-                                                        <i class="bx {{ $servicePort['status'] === 'Active' ? 'bx-pause' : 'bx-play' }}"></i>
-                                                        {{ $servicePort['status'] === 'Active' ? 'Deactivate' : 'Activate' }}
-                                                    </button>
-                                                </form>
-                                            @endif
-                                            <form method="POST" action="{{ route('huwaie.service-ports.destroy') }}" class="m-0 service-port-delete-form"
-                                                  data-confirm-message="Delete service port {{ $servicePort['id'] }} for PON {{ $servicePort['pon'] }}, ONT {{ $servicePort['ont_id'] }}?">
-                                                @csrf
-                                                @method('DELETE')
-                                                <input type="hidden" name="service_port_id" value="{{ $servicePort['id'] }}">
-                                                <input type="hidden" name="pon_index" value="{{ $servicePort['pon_index'] }}">
-                                                <input type="hidden" name="ont_id" value="{{ $servicePort['ont_id'] }}">
-                                                <input type="hidden" name="confirm" value="1">
-                                                <button type="submit" class="btn btn-sm btn-outline-danger"
-                                                        title="Delete service port" aria-label="Delete service port">
-                                                    <i class="bx bx-trash"></i>
-                                                </button>
-                                            </form>
-                                        </div>
-                                    @else
-                                        <span class="text-muted">—</span>
-                                    @endhasanyrole
-                                @else
-                                    <span class="text-muted">—</span>
-                                @endif
-                            </td>
-                        </tr>
-                    @endforeach
+                    @include('olt.partials.service-port-rows', ['servicePorts' => $servicePorts])
                 </tbody>
             </table>
             </div>
@@ -284,16 +222,24 @@ document.addEventListener('DOMContentLoaded', function () {
             },
             language: {
                 search: 'Search service ports:',
-                emptyTable: 'No service ports were returned by the Huawei OLT.',
+                emptyTable: 'No service ports are saved for this PON.',
             },
         });
     }
 
+    let loadedPon = @json($initialPonIndex);
+    let ponLoadRequest = 0;
     const ponFilterButtons = Array.from(document.querySelectorAll('.huawei-pon-filter'));
     let selectedPon = null;
     ponFilterButtons.forEach(function (button) {
-        button.addEventListener('click', function () {
-            selectedPon = selectedPon === button.dataset.ponName ? null : button.dataset.ponName;
+        button.addEventListener('click', async function () {
+            if (
+                selectedPon === button.dataset.ponName
+                && loadedPon === button.dataset.ponIndex
+            ) {
+                return;
+            }
+            selectedPon = button.dataset.ponName;
 
             ponFilterButtons.forEach(function (filterButton) {
                 const isSelected = filterButton.dataset.ponName === selectedPon;
@@ -304,17 +250,67 @@ document.addEventListener('DOMContentLoaded', function () {
                 filterButton.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
             });
 
-            if (servicePortsTable) {
-                const ponSearch = selectedPon === null
-                    ? ''
-                    : '^' + selectedPon.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$';
-                servicePortsTable.column(1).search(ponSearch, true, false).draw();
+            if (button.dataset.ponIndex === loadedPon) {
                 return;
             }
 
-            document.querySelectorAll('#huawei-service-ports-table tbody tr[data-pon-name]').forEach(function (row) {
-                row.hidden = selectedPon !== null && row.dataset.ponName !== selectedPon;
-            });
+            const requestId = ++ponLoadRequest;
+            try {
+                const response = await fetch(button.dataset.rowsUrl, {
+                    headers: {
+                        'Accept': 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest',
+                    },
+                    credentials: 'same-origin',
+                });
+                const result = await response.json().catch(function () {
+                    return {};
+                });
+
+                if (
+                    !response.ok
+                    || result.success !== true
+                    || result.pon_index !== button.dataset.ponIndex
+                    || typeof result.rows_html !== 'string'
+                    || !Number.isInteger(result.count)
+                ) {
+                    throw new Error(result.message || 'Service ports for the selected PON could not be loaded.');
+                }
+
+                if (requestId !== ponLoadRequest || selectedPon !== button.dataset.ponName) {
+                    return;
+                }
+
+                const rowsTemplate = document.createElement('template');
+                rowsTemplate.innerHTML = result.rows_html.trim();
+                const rows = Array.from(rowsTemplate.content.querySelectorAll('tr[data-pon-index]'));
+                if (rows.length !== result.count) {
+                    throw new Error('Service-port rows for the selected PON could not be displayed.');
+                }
+
+                const tableBody = document.querySelector('#huawei-service-ports-table tbody');
+                if (!tableBody) {
+                    throw new Error('The service-port table is unavailable.');
+                }
+                if (servicePortsTable) {
+                    servicePortsTable.clear();
+                    servicePortsTable.rows.add(rows).draw();
+                } else {
+                    tableBody.replaceChildren(...rows);
+                }
+
+                document.getElementById('service-port-count').textContent = String(result.count);
+                loadedPon = button.dataset.ponIndex;
+                const feedback = document.getElementById('service-port-action-feedback');
+                feedback.className = 'alert d-none';
+                feedback.textContent = '';
+            } catch (error) {
+                if (requestId === ponLoadRequest) {
+                    const feedback = document.getElementById('service-port-action-feedback');
+                    feedback.className = 'alert alert-danger';
+                    feedback.textContent = error.message || 'Service ports for the selected PON could not be loaded.';
+                }
+            }
         });
     });
     const firstAvailablePonButton = ponFilterButtons.find(function (button) {

@@ -185,6 +185,8 @@ Route::middleware('auth')->group(function () {
     Route::get('huwaiedashboard/service-port-kpis', [HuwaieSnmpController::class, 'refreshDashboardServicePortKpis'])
         ->name('huwaie.dashboard.service-port-kpis');
     Route::get('huwaiedashboard/add-ont', [HuwaieSnmpController::class, 'addOnt'])->name('huwaie.onts.create');
+    Route::get('huwaiedashboard/add-ont/pon/{ponIndex}', [HuwaieSnmpController::class, 'fetchOntsForPon'])
+        ->name('huwaie.onts.by-pon');
     Route::get('huwaiedashboard/add-ont/discover', [HuwaieSnmpController::class, 'fetchDiscoveredOnts'])
         ->middleware('permission:huwaie-discover-ont')
         ->name('huwaie.onts.discover');
@@ -202,6 +204,8 @@ Route::middleware('auth')->group(function () {
         ->name('huwaie.onts.reboot');
     Route::get('huwaiedashboard/service-ports/list', [HuwaieSnmpController::class, 'servicePorts'])
         ->name('huwaie.service-ports.list');
+    Route::get('huwaiedashboard/service-ports/pon/{ponIndex}', [HuwaieSnmpController::class, 'servicePortsForPon'])
+        ->name('huwaie.service-ports.by-pon');
     Route::post('huwaiedashboard/service-ports/refresh', [HuwaieSnmpController::class, 'refreshServicePorts'])
         ->middleware('role:admin|super-admin')
         ->name('huwaie.service-ports.refresh');

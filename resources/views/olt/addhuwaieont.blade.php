@@ -94,6 +94,7 @@
                     <button type="button"
                             class="btn btn-sm {{ $ponIsActive ? 'btn-success' : 'btn-outline-secondary' }} huawei-pon-filter"
                             data-pon-index="{{ $ponIndex }}" data-pon-name="{{ $pon }}"
+                            data-rows-url="{{ route('huwaie.onts.by-pon', ['ponIndex' => $ponIndex]) }}"
                             data-pon-active="{{ $ponIsActive ? 'true' : 'false' }}"
                             @if($ponStatusKnown && !$ponIsActive) disabled @endif
                             aria-label="Filter ONTs by PON {{ $pon }}{{ $ponStatusKnown ? ($ponIsActive ? ', active with an online ONT' : ', no online ONT detected') : '' }}"
@@ -399,9 +400,18 @@ document.addEventListener('DOMContentLoaded', function () {
 
     const ponFilterButtons = Array.from(document.querySelectorAll('.huawei-pon-filter'));
     let selectedPon = null;
+    let loadedPon = @json($initialPonIndex ?? null);
+    let ponLoadRequest = 0;
+    const loadPonRows = @json($ontFilter === null);
     ponFilterButtons.forEach(function (button) {
-        button.addEventListener('click', function () {
-            selectedPon = selectedPon === button.dataset.ponName ? null : button.dataset.ponName;
+        button.addEventListener('click', async function () {
+            if (
+                selectedPon === button.dataset.ponName
+                && (!loadPonRows || loadedPon === button.dataset.ponIndex)
+            ) {
+                return;
+            }
+            selectedPon = button.dataset.ponName;
 
             ponFilterButtons.forEach(function (filterButton) {
                 const isSelected = filterButton.dataset.ponName === selectedPon;
@@ -412,17 +422,78 @@ document.addEventListener('DOMContentLoaded', function () {
                 filterButton.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
             });
 
+            if (loadPonRows) {
+                if (button.dataset.ponIndex === loadedPon) {
+                    return;
+                }
+
+                const requestId = ++ponLoadRequest;
+                try {
+                    const response = await fetch(button.dataset.rowsUrl, {
+                        headers: {
+                            'Accept': 'application/json',
+                            'X-Requested-With': 'XMLHttpRequest',
+                        },
+                        credentials: 'same-origin',
+                    });
+                    const result = await response.json().catch(function () {
+                        return {};
+                    });
+
+                    if (
+                        !response.ok
+                        || result.success !== true
+                        || result.pon_index !== button.dataset.ponIndex
+                        || typeof result.rows_html !== 'string'
+                        || !Number.isInteger(result.count)
+                    ) {
+                        throw new Error(result.message || 'ONTs for the selected PON could not be loaded.');
+                    }
+
+                    if (requestId !== ponLoadRequest || selectedPon !== button.dataset.ponName) {
+                        return;
+                    }
+
+                    const rowsTemplate = document.createElement('template');
+                    rowsTemplate.innerHTML = result.rows_html.trim();
+                    const rows = Array.from(rowsTemplate.content.querySelectorAll('tr[data-ont-key]'));
+                    if (rows.length !== result.count) {
+                        throw new Error('ONT rows for the selected PON could not be displayed.');
+                    }
+
+                    const tableBody = document.querySelector('#huawei-onts-table tbody');
+                    if (!tableBody) {
+                        throw new Error('The ONT table is unavailable.');
+                    }
+                    if (ontTable) {
+                        ontTable.clear();
+                        ontTable.rows.add(rows).draw();
+                    } else {
+                        tableBody.replaceChildren(...rows);
+                    }
+
+                    document.getElementById('stored-ont-count').textContent = String(result.count);
+                    loadedPon = button.dataset.ponIndex;
+                    const feedback = document.getElementById('ont-action-feedback');
+                    feedback.className = 'alert d-none mx-3 mt-3';
+                    feedback.textContent = '';
+                } catch (error) {
+                    if (requestId === ponLoadRequest) {
+                        showOntActionMessage(false, error.message || 'ONTs for the selected PON could not be loaded.');
+                    }
+                }
+                return;
+            }
+
             if (ontTable) {
-                const ponSearch = selectedPon === null
-                    ? ''
-                    : '^' + selectedPon.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$';
+                const ponSearch = '^' + selectedPon.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$';
                 ontTable.column(1).search(ponSearch, true, false).draw();
                 return;
             }
 
             document.querySelectorAll('#huawei-onts-table tbody tr[data-ont-key]').forEach(function (row) {
                 const ponCell = row.querySelector('td:nth-child(2)');
-                row.hidden = selectedPon !== null && ponCell.textContent.trim() !== selectedPon;
+                row.hidden = ponCell.textContent.trim() !== selectedPon;
             });
         });
     });

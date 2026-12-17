@@ -257,6 +257,126 @@ class HuwaieSnmpControllerTest extends TestCase
         $this->assertNull($view->getData()['polledAt']);
     }
 
+    public function test_it_initially_loads_only_the_first_active_pon_onts(): void
+    {
+        config(['huawei_olt.pon_ports' => [
+            '4194320384' => '0/2/0',
+            '4194320640' => '0/2/1',
+        ]]);
+        foreach ([
+            ['pon_index' => '4194320384', 'pon' => '0/2/0', 'ont_id' => 1, 'status' => 'Online'],
+            ['pon_index' => '4194320384', 'pon' => '0/2/0', 'ont_id' => 2, 'status' => 'Offline'],
+            ['pon_index' => '4194320640', 'pon' => '0/2/1', 'ont_id' => 3, 'status' => 'Online'],
+        ] as $ont) {
+            HuaweiOnt::query()->create($ont + [
+                'description' => 'ONT '.$ont['ont_id'],
+                'serial' => 'HWTC0000000'.$ont['ont_id'],
+            ]);
+        }
+        $snmp = $this->createMock(HuaweiOltSnmpService::class);
+        $snmp->expects($this->never())->method('dashboard');
+        $snmp->expects($this->never())->method('activePonIndexes');
+
+        $view = app(HuwaieSnmpController::class)->addOnt(request(), $snmp);
+
+        $this->assertSame('4194320384', $view->getData()['initialPonIndex']);
+        $this->assertSame(['4194320384', '4194320640'], $view->getData()['activePonIndexes']);
+        $this->assertSame(['1', '2'], array_column($view->getData()['onts'], 'id'));
+    }
+
+    public function test_it_fetches_only_the_requested_pon_onts_for_table_switching(): void
+    {
+        config(['huawei_olt.pon_ports' => [
+            '4194320384' => '0/2/0',
+            '4194320640' => '0/2/1',
+        ]]);
+        HuaweiOnt::query()->create([
+            'pon_index' => '4194320384',
+            'ont_id' => 1,
+            'pon' => '0/2/0',
+            'description' => 'Other PON',
+            'serial' => 'HWTC00000001',
+            'status' => 'Online',
+        ]);
+        HuaweiOnt::query()->create([
+            'pon_index' => '4194320640',
+            'ont_id' => 2,
+            'pon' => '0/2/1',
+            'description' => 'Selected PON',
+            'serial' => 'HWTC00000002',
+            'status' => 'Online',
+        ]);
+
+        $response = app(HuwaieSnmpController::class)->fetchOntsForPon('4194320640');
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame(1, $response->getData(true)['count']);
+        $this->assertStringContainsString('data-ont-key="4194320640:2"', $response->getData(true)['rows_html']);
+        $this->assertStringNotContainsString('4194320384:1', $response->getData(true)['rows_html']);
+    }
+
+    public function test_it_initially_loads_only_the_first_active_pon_service_ports(): void
+    {
+        config(['huawei_olt.pon_ports' => [
+            '4194320384' => '0/2/0',
+            '4194320640' => '0/2/1',
+        ]]);
+        foreach ([
+            ['service_port_id' => 1001, 'pon_index' => '4194320384', 'pon' => '0/2/0'],
+            ['service_port_id' => 1002, 'pon_index' => '4194320640', 'pon' => '0/2/1'],
+        ] as $port) {
+            HuaweiServicePort::query()->create($port + [
+                'ont_id' => 1,
+                'flow_type' => 'GPON',
+                'vlan' => 8,
+                'user_vlan' => 'untagged',
+                'tag_transform' => 'translate',
+                'admin_status' => 'Active',
+                'oper_status' => 'Up',
+                'status' => 'Active',
+            ]);
+        }
+        $snmp = $this->createMock(HuaweiOltSnmpService::class);
+        $snmp->expects($this->once())
+            ->method('activePonIndexes')
+            ->willReturn(['4194320384', '4194320640']);
+
+        $view = app(HuwaieSnmpController::class)->servicePorts($snmp);
+
+        $this->assertSame('4194320384', $view->getData()['initialPonIndex']);
+        $this->assertSame([1001], array_column($view->getData()['servicePorts'], 'id'));
+    }
+
+    public function test_it_fetches_only_the_requested_pon_service_ports_for_table_switching(): void
+    {
+        config(['huawei_olt.pon_ports' => [
+            '4194320384' => '0/2/0',
+            '4194320640' => '0/2/1',
+        ]]);
+        foreach ([
+            ['service_port_id' => 1001, 'pon_index' => '4194320384', 'pon' => '0/2/0'],
+            ['service_port_id' => 1002, 'pon_index' => '4194320640', 'pon' => '0/2/1'],
+        ] as $port) {
+            HuaweiServicePort::query()->create($port + [
+                'ont_id' => 1,
+                'flow_type' => 'GPON',
+                'vlan' => 8,
+                'user_vlan' => 'untagged',
+                'tag_transform' => 'translate',
+                'admin_status' => 'Active',
+                'oper_status' => 'Up',
+                'status' => 'Active',
+            ]);
+        }
+
+        $response = app(HuwaieSnmpController::class)->servicePortsForPon('4194320640');
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame(1, $response->getData(true)['count']);
+        $this->assertStringContainsString('data-pon-index="4194320640"', $response->getData(true)['rows_html']);
+        $this->assertStringNotContainsString('data-pon-index="4194320384"', $response->getData(true)['rows_html']);
+    }
+
     public function test_it_shows_olt_discoveries_even_when_the_serial_is_in_the_saved_ont_table(): void
     {
         HuaweiOnt::query()->create([

@@ -253,25 +253,69 @@ class HuwaieSnmpController extends Controller
         ]);
     }
 
+    public function fetchOntsForPon(string $ponIndex): JsonResponse
+    {
+        if (! array_key_exists($ponIndex, (array) config('huawei_olt.pon_ports', []))) {
+            return response()->json([
+                'success' => false,
+                'message' => 'The selected PON port is not configured for Huawei OLT.',
+            ], 404);
+        }
+
+        $onts = HuaweiOnt::query()
+            ->where('pon_index', $ponIndex)
+            ->orderBy('ont_id')
+            ->get()
+            ->map(fn (HuaweiOnt $ont): array => [
+                'id' => (string) $ont->ont_id,
+                'pon_index' => $ont->pon_index,
+                'pon' => $ont->pon,
+                'description' => $ont->description,
+                'serial' => $ont->serial,
+                'status' => $ont->status,
+                'rx_power' => $ont->rx_power,
+                'rx_power_dbm' => $this->rxPowerDbm($ont->rx_power),
+                'last_activity' => $ont->last_activity,
+                'last_down_cause' => $ont->last_down_cause,
+            ])
+            ->all();
+
+        return response()->json([
+            'success' => true,
+            'count' => count($onts),
+            'pon_index' => $ponIndex,
+            'rows_html' => view('olt.partials.ont-rows', [
+                'onts' => $onts,
+                'readOnly' => false,
+            ])->render(),
+        ]);
+    }
+
     private function storedOntPageData(): array
     {
-        $storedOnts = HuaweiOnt::query()
-            ->orderBy('pon_index')
-            ->orderBy('ont_id')
-            ->get();
-
-        $activePonIndexes = $storedOnts
+        $configuredPonIndexes = array_map(
+            'strval',
+            array_keys((array) config('huawei_olt.pon_ports', [])),
+        );
+        $onlinePonIndexes = HuaweiOnt::query()
             ->where('status', 'Online')
+            ->distinct()
             ->pluck('pon_index')
             ->map(static fn ($ponIndex): string => (string) $ponIndex)
-            ->unique()
-            ->values()
             ->all();
+        $activePonIndexes = array_values(array_intersect($configuredPonIndexes, $onlinePonIndexes));
+        $initialPonIndex = $activePonIndexes[0] ?? null;
+
+        $storedOnts = HuaweiOnt::query()
+            ->whereIn('pon_index', $initialPonIndex === null ? [] : [$initialPonIndex])
+            ->orderBy('ont_id')
+            ->get();
 
         return [
             'title' => 'Add ONT',
             'snmpError' => null,
             'activePonIndexes' => $activePonIndexes,
+            'initialPonIndex' => $initialPonIndex,
             'discoveredOnts' => [],
             'onts' => $storedOnts->map(function (HuaweiOnt $ont): array {
                 return [
@@ -550,33 +594,76 @@ class HuwaieSnmpController extends Controller
             $snmpError = 'PON status could not be retrieved: '.$exception->getMessage();
         }
 
+        $configuredPonIndexes = array_map(
+            'strval',
+            array_keys((array) config('huawei_olt.pon_ports', [])),
+        );
+        $activeConfiguredPonIndexes = is_array($activePonIndexes)
+            ? array_values(array_intersect($configuredPonIndexes, $activePonIndexes))
+            : null;
+        $initialPonIndex = $activeConfiguredPonIndexes[0]
+            ?? ($activeConfiguredPonIndexes === null ? ($configuredPonIndexes[0] ?? null) : null);
+
         $servicePorts = HuaweiServicePort::query()
+            ->whereIn('pon_index', $initialPonIndex === null ? [] : [$initialPonIndex])
             ->orderBy('service_port_id')
             ->get()
-            ->map(static fn (HuaweiServicePort $port): array => [
-                'id' => $port->service_port_id,
-                'pon' => $port->pon,
-                'pon_index' => $port->pon_index,
-                'ont_id' => $port->ont_id,
-                'flow_type' => $port->flow_type,
-                'vlan' => $port->vlan,
-                'user_vlan' => $port->user_vlan,
-                'tag_transform' => $port->tag_transform,
-                'description' => $port->description,
-                'admin_status' => $port->admin_status,
-                'admin_status_code' => $port->admin_status_code,
-                'oper_status' => $port->oper_status,
-                'status' => $port->status,
-            ])
+            ->map(fn (HuaweiServicePort $port): array => $this->servicePortData($port))
             ->all();
 
         return view('olt.serviceports', [
             'title' => 'Service-Port',
             'servicePorts' => $servicePorts,
             'snmpError' => $snmpError,
-            'activePonIndexes' => $activePonIndexes,
+            'activePonIndexes' => $activeConfiguredPonIndexes,
+            'initialPonIndex' => $initialPonIndex,
             'servicePortsFetchedAt' => HuaweiServicePort::query()->max('updated_at'),
         ]);
+    }
+
+    public function servicePortsForPon(string $ponIndex): JsonResponse
+    {
+        if (! array_key_exists($ponIndex, (array) config('huawei_olt.pon_ports', []))) {
+            return response()->json([
+                'success' => false,
+                'message' => 'The selected PON port is not configured for Huawei OLT.',
+            ], 404);
+        }
+
+        $servicePorts = HuaweiServicePort::query()
+            ->where('pon_index', $ponIndex)
+            ->orderBy('service_port_id')
+            ->get()
+            ->map(fn (HuaweiServicePort $port): array => $this->servicePortData($port))
+            ->all();
+
+        return response()->json([
+            'success' => true,
+            'count' => count($servicePorts),
+            'pon_index' => $ponIndex,
+            'rows_html' => view('olt.partials.service-port-rows', [
+                'servicePorts' => $servicePorts,
+            ])->render(),
+        ]);
+    }
+
+    private function servicePortData(HuaweiServicePort $port): array
+    {
+        return [
+            'id' => $port->service_port_id,
+            'pon' => $port->pon,
+            'pon_index' => $port->pon_index,
+            'ont_id' => $port->ont_id,
+            'flow_type' => $port->flow_type,
+            'vlan' => $port->vlan,
+            'user_vlan' => $port->user_vlan,
+            'tag_transform' => $port->tag_transform,
+            'description' => $port->description,
+            'admin_status' => $port->admin_status,
+            'admin_status_code' => $port->admin_status_code,
+            'oper_status' => $port->oper_status,
+            'status' => $port->status,
+        ];
     }
 
     public function refreshServicePorts(HuaweiOltSnmpService $snmp): RedirectResponse
