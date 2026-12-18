@@ -187,7 +187,13 @@ class HuwaieSnmpController extends Controller
                 $data['onts'] = collect();
             }
         } else {
-            $data['onts'] = HuaweiOnt::query()
+            $storedOnts = HuaweiOnt::query();
+            if ($ontFilter === null) {
+                $initialPonIndex = $data['initialPonIndex'] ?? null;
+                $storedOnts->whereIn('pon_index', $initialPonIndex === null ? [] : [$initialPonIndex]);
+            }
+
+            $data['onts'] = $storedOnts
                 ->orderBy('pon_index')
                 ->orderBy('ont_id')
                 ->get()
