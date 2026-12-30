@@ -376,8 +376,8 @@ document.addEventListener('DOMContentLoaded', function () {
     let ontTable = null;
     if (window.jQuery && jQuery.fn.DataTable && document.querySelector('#huawei-onts-table')) {
         ontTable = jQuery('#huawei-onts-table').DataTable({
-            pageLength: 25,
-            lengthMenu: [25, 50, 100],
+            pageLength: 10,
+            lengthMenu: [10, 25, 50, 100],
             scrollX: true,
             order: @json($ontTableOrder),
             layout: {

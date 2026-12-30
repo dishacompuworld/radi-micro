@@ -204,8 +204,8 @@ document.addEventListener('DOMContentLoaded', function () {
     let servicePortsTable = null;
     if (window.jQuery && jQuery.fn.DataTable && document.querySelector('#huawei-service-ports-table')) {
         servicePortsTable = jQuery('#huawei-service-ports-table').DataTable({
-            pageLength: 25,
-            lengthMenu: [25, 50, 100],
+            pageLength: 10,
+            lengthMenu: [10, 25, 50, 100],
             scrollX: true,
             order: [[0, 'asc']],
             autoWidth: false,
