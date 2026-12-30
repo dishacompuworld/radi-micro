@@ -86,6 +86,50 @@ class SnmpTrapDecoder
     }
 
     /**
+     * @return array{pon: string, ont_id: int}|null
+     */
+    public function huaweiMacIdentity(string $trapOid, array $varbinds): ?array
+    {
+        if ($trapOid !== self::HUAWEI_MA5800_X2_OID) {
+            return null;
+        }
+
+        $details = array_values(array_filter(
+            $varbinds,
+            static fn (array $varbind): bool => ! in_array(
+                $varbind['oid'] ?? null,
+                [self::SYS_UPTIME_OID, self::SNMP_TRAP_OID],
+                true,
+            ),
+        ));
+        $detailOids = array_unique(array_column($details, 'oid'));
+        if (count($details) < 18 || count($detailOids) !== 1 || reset($detailOids) !== $trapOid) {
+            return null;
+        }
+
+        $values = array_column($details, 'value');
+        if (
+            ($values[0] ?? null) !== 0
+            || ($values[1] ?? null) !== 4
+            || ($values[2] ?? null) !== 2
+            || ($values[10] ?? null) !== 2
+            || ! is_int($values[11] ?? null)
+            || $values[11] < 0
+            || $values[11] > 15
+            || ! is_int($values[12] ?? null)
+            || $values[12] < 0
+            || $values[12] > 254
+        ) {
+            return null;
+        }
+
+        return [
+            'pon' => '0/'.$values[10].'/'.$values[11],
+            'ont_id' => $values[12],
+        ];
+    }
+
+    /**
      * @return array{pon: string, ont_id: int, status: 'Online'|'Offline', vendor?: string, model?: string, firmware_version?: string, hardware_version?: string, product_type?: string}|null
      */
     public function huaweiRunState(string $trapOid, array $varbinds): ?array
@@ -354,6 +398,47 @@ class SnmpTrapDecoder
     {
         $values = array_column($details, 'value');
 
+        if (
+            count($values) >= 18
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 4
+            && ($values[2] ?? null) === 2
+            && is_string($values[3] ?? null)
+            && filter_var($values[3], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && ($values[4] ?? null) === 1677721601
+            && is_int($values[5] ?? null)
+            && ($values[6] ?? null) === 1677721601
+            && ($values[7] ?? null) === 10
+            && $this->isHuaweiTimestamp($values[8] ?? null)
+            && ($values[9] ?? null) === 0
+            && ($values[10] ?? null) === 2
+            && is_int($values[11] ?? null)
+            && $values[11] >= 0
+            && $values[11] <= 15
+            && is_int($values[12] ?? null)
+            && $values[12] >= 0
+            && $values[12] <= 254
+            && is_int($values[13] ?? null)
+            && $values[13] >= 0
+            && is_int($values[14] ?? null)
+            && is_string($values[15] ?? null)
+            && preg_match('/\A[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}\z/i', $values[15]) === 1
+            && is_int($values[16] ?? null)
+            && $values[16] >= 0
+            && $values[16] <= 4095
+        ) {
+            $mac = strtoupper(str_replace('-', ':', $values[15]));
+            $pon = '0/'.$values[10].'/'.$values[11];
+            $nameSuffix = trim((string) $ontName);
+            $identity = $nameSuffix === '' ? 'ONT '.$values[12] : 'ONT '.$values[12].' ('.$nameSuffix.')';
+
+            return 'event=ONT_MAC_EVENT; Recurring MAC event: MAC '.$mac
+                .' at '.$identity.' on GPON '.$pon
+                .'; GEM port '.$values[16]
+                .'; trap sequence '.$values[5]
+                .'; source '.$values[3];
+        }
+
         $onlineRegistration = $this->huaweiOnlineRegistrationFromValues($values);
         if ($onlineRegistration !== null) {
             $ontName = trim((string) $ontName);
@@ -502,6 +587,45 @@ class SnmpTrapDecoder
             return 'event=ONT_WAN_PROFILE_APPLIED; ONT WAN configuration applied successfully: '
                 .$identity.' at GPON '.$pon.'; WAN '.$values[9].$profileDetails
                 .'; '.$source;
+        }
+
+        if (
+            count($values) >= 7
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 4
+            && ($values[2] ?? null) === 3
+            && is_string($values[3] ?? null)
+            && filter_var($values[3], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && ($values[4] ?? null) === 672
+            && is_int($values[5] ?? null)
+            && is_string($values[6] ?? null)
+        ) {
+            $state = $values[5] === 1 ? 'active' : 'state '.$values[5];
+
+            return 'event=ONT_PROVISIONING_AUDIT; ONT provisioning audit: code 672'
+                .'; '.$state.'; object '.$values[6]
+                .'; source '.$values[3];
+        }
+
+        if (
+            count($values) >= 7
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 7
+            && ($values[2] ?? null) === 15
+            && is_string($values[3] ?? null)
+            && filter_var($values[3], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && ($values[4] ?? null) === 423
+            && is_string($values[5] ?? null)
+            && filter_var($values[5], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && is_int($values[6] ?? null)
+            && $values[6] > 0
+        ) {
+            $source = $values[5] === '0.0.0.0'
+                ? 'SNMP/internal OLT process (reported IP 0.0.0.0)'
+                : 'NMS '.$values[5];
+
+            return 'event=SERVICE_PORT_CONFIG_REMOVED; Service-port '.$values[6]
+                .' deleted successfully via '.$source;
         }
 
         if (
@@ -871,8 +995,16 @@ class SnmpTrapDecoder
                     ."'".$values[9]."'".$channel.' from '.$values[11];
             }
 
+            $ipLabel = $values[10] === 6
+                ? '; login IP '.$values[11]
+                : ' from '.$values[11];
+
+            $details = $values[10] === 6
+                ? '; trap sequence '.$values[5]
+                : '';
+
             return 'event=LOGIN_FAILED; Failed OLT login for user '
-                ."'".$values[9]."'".($values[10] === 6 ? $channel : '').' from '.$values[11];
+                ."'".$values[9]."'".($values[10] === 6 ? $channel : '').$ipLabel.$details;
         }
 
         if (
@@ -900,6 +1032,26 @@ class SnmpTrapDecoder
             $description = $values[12] === 1 ? 'Successful' : 'Failed';
 
             return 'event='.$event.'; '.$description." OLT login for user '".$values[9]."'".$sourceDescription;
+        }
+
+        if (
+            count($values) >= 11
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 2
+            && ($values[2] ?? null) === 2
+            && is_string($values[3] ?? null)
+            && filter_var($values[3], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && ($values[4] ?? null) === 369099013
+            && is_int($values[5] ?? null)
+            && ($values[6] ?? null) === 369098765
+            && ($values[7] ?? null) === 10
+            && $this->isHuaweiTimestamp($values[8] ?? null)
+            && is_string($values[9] ?? null)
+            && filter_var($values[9], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && ($values[10] ?? null) === '--'
+        ) {
+            return 'event=SSH_PROBE; Pre-authentication connection probe from '.$values[9]
+                .' (username omitted); trap sequence '.$values[5];
         }
 
         if (
@@ -1244,7 +1396,7 @@ class SnmpTrapDecoder
             $model = trim((string) preg_replace('/\ANOCLEICODE/i', '', $model));
         }
         $firmwareVersion = trim($values[13]);
-        if ($vendor === null || $model === '' || $firmwareVersion === '') {
+        if ($vendor === null || $model === '') {
             return null;
         }
 

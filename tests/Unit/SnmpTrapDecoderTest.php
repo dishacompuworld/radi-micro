@@ -299,6 +299,48 @@ class SnmpTrapDecoderTest extends TestCase
         );
     }
 
+    public function test_it_resolves_huawei_mac_event_ont_identity(): void
+    {
+        $decoder = new SnmpTrapDecoder;
+        $identity = $decoder->huaweiMacIdentity(
+            '1.3.6.1.4.1.2011.2.317',
+            $this->huaweiVarbinds([
+                0, 4, 2, '183.87.185.142', 1677721601, 40124, 1677721601, 10,
+                '2026-12-30 06:12:22Z', 0, 2, 8, 0, 3, 0, '8C90-2DF2-BB2A', 8, 0,
+            ]),
+        );
+
+        $this->assertSame(['pon' => '0/2/8', 'ont_id' => 0], $identity);
+    }
+
+    public function test_it_formats_huawei_recurring_mac_event_payload(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 4, 2, '183.87.185.142', 1677721601, 40123, 1677721601, 10,
+            '2026-12-30 06:02:21Z', 0, 2, 8, 0, 3, 0, '8C90-2DF2-BB2A', 8, 0,
+        ], 'TureCafeFTTH');
+
+        $this->assertSame(
+            'event=ONT_MAC_EVENT; Recurring MAC event: MAC 8C90:2DF2:BB2A'
+                .' at ONT 0 (TureCafeFTTH) on GPON 0/2/8; GEM port 8; trap sequence 40123'
+                .'; source 183.87.185.142',
+            $message,
+        );
+    }
+
+    public function test_it_formats_nokia_online_trap_with_empty_firmware(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 3, 3, '192.168.1.50', 54, 0, 1, -100646144, 13, 0, 0, 1095517004,
+            'NOCLEICODEG2425GA', '', 2, -1, 1, 1, '', 2, '', '', '',
+        ], 'RamaneWadgaonFTTH');
+
+        $this->assertSame(
+            'event=ONT_ONLINE; ONT Online: RamaneWadgaonFTTH (G2425GA) recovered at 0/2/3 ONT-ID 13',
+            $message,
+        );
+    }
+
     public function test_it_formats_huawei_pon_if_indexes_and_packed_ascii_values(): void
     {
         $vendorOid = '1.3.6.1.4.1.2011.2.317';
@@ -713,6 +755,32 @@ class SnmpTrapDecoderTest extends TestCase
         );
     }
 
+    public function test_it_formats_huawei_ont_provisioning_audit_payload(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 4, 3, '192.168.1.50', 672, 1, '0x300d',
+        ]);
+
+        $this->assertSame(
+            'event=ONT_PROVISIONING_AUDIT; ONT provisioning audit: code 672'
+                .'; active; object 0x300d; source 192.168.1.50',
+            $message,
+        );
+    }
+
+    public function test_it_formats_huawei_service_port_deleted_audit(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 7, 15, '192.168.1.50', 423, '0.0.0.0', 258,
+        ]);
+
+        $this->assertSame(
+            'event=SERVICE_PORT_CONFIG_REMOVED; Service-port 258 deleted successfully via '
+                .'SNMP/internal OLT process (reported IP 0.0.0.0)',
+            $message,
+        );
+    }
+
     public function test_it_formats_huawei_service_port_configuration_audit(): void
     {
         $message = $this->formatHuaweiPayload([
@@ -835,6 +903,20 @@ class SnmpTrapDecoderTest extends TestCase
         );
     }
 
+    public function test_it_formats_huawei_nms_failed_login_with_sequence_and_login_ip(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 3, 2, '192.168.1.50', 239271941, 40127, 234881030, 10,
+            '2026-12-30 06:53:08Z', 'NMS', 6, '192.168.1.8', 2, '--',
+        ]);
+
+        $this->assertSame(
+            "event=LOGIN_FAILED; Failed OLT login for user 'NMS' via NMS/Web Management"
+                .'; login IP 192.168.1.8; trap sequence 40127',
+            $message,
+        );
+    }
+
     public function test_it_formats_huawei_nms_authentication_failure_with_username_and_ip(): void
     {
         $message = $this->formatHuaweiPayload([
@@ -843,8 +925,23 @@ class SnmpTrapDecoderTest extends TestCase
         ]);
 
         $this->assertSame(
-            "event=LOGIN_FAILED; Failed OLT login for user 'NMS' via NMS/Web Management from 151.243.11.230",
+            "event=LOGIN_FAILED; Failed OLT login for user 'NMS' via NMS/Web Management"
+                .'; login IP 151.243.11.230; trap sequence 22938',
             $message
+        );
+    }
+
+    public function test_it_formats_huawei_pre_authentication_connection_probe(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 2, 2, '192.168.1.50', 369099013, 40102, 369098765, 10,
+            '2026-12-29 23:14:47Z', '64.62.197.92', '--',
+        ]);
+
+        $this->assertSame(
+            'event=SSH_PROBE; Pre-authentication connection probe from 64.62.197.92'
+                .' (username omitted); trap sequence 40102',
+            $message,
         );
     }
 

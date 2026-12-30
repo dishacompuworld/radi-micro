@@ -486,6 +486,107 @@ class HuaweiOltLogsTest extends TestCase
         }
     }
 
+    public function test_pre_authentication_probe_trap_is_formatted_as_a_warning_log(): void
+    {
+        $syslogPath = tempnam(sys_get_temp_dir(), 'huawei-olt-syslog-');
+        $trapPath = tempnam(sys_get_temp_dir(), 'huawei-olt-traps-');
+        $this->assertNotFalse($syslogPath);
+        $this->assertNotFalse($trapPath);
+
+        try {
+            $trapRecord = [
+                'received' => '2026-12-29 23:14:47',
+                'source_ip' => '192.168.1.50',
+                'version' => 'SNMPv2c',
+                'trap_oid' => '1.3.6.1.4.1.2011.2.317',
+                'varbinds' => array_map(
+                    static fn (string|int $value): array => [
+                        'oid' => '1.3.6.1.4.1.2011.2.317',
+                        'value' => $value,
+                    ],
+                    [
+                        0, 2, 2, '192.168.1.50', 369099013, 40102, 369098765, 10,
+                        '2026-12-29 23:14:47Z', '64.62.197.92', '--',
+                    ],
+                ),
+            ];
+            file_put_contents($syslogPath, '');
+            file_put_contents($trapPath, json_encode($trapRecord).PHP_EOL);
+            config()->set('huawei_olt.syslog.path', $syslogPath);
+            config()->set('huawei_olt.traps.path', $trapPath);
+            config()->set('huawei_olt.syslog.sources.huawei_ip', '192.168.1.50');
+            URL::forceRootUrl('http://localhost');
+            $this->actingAs(new User);
+
+            $this->get(route('huwaie.logs.recent'))
+                ->assertOk()
+                ->assertJsonPath(
+                    'logs.0.message',
+                    'event=SSH_PROBE; Pre-authentication connection probe from 64.62.197.92'
+                        .' (username omitted); trap sequence 40102',
+                )
+                ->assertJsonPath('logs.0.category', 'warning')
+                ->assertJsonPath('logs.0.source_name', 'Huawei OLT')
+                ->assertJsonPath('logs.0.transport', 'SNMP Trap');
+        } finally {
+            if (is_file($syslogPath)) {
+                unlink($syslogPath);
+            }
+            if (is_file($trapPath)) {
+                unlink($trapPath);
+            }
+        }
+    }
+
+    public function test_service_port_deleted_trap_is_formatted_as_a_success_log(): void
+    {
+        $syslogPath = tempnam(sys_get_temp_dir(), 'huawei-olt-syslog-');
+        $trapPath = tempnam(sys_get_temp_dir(), 'huawei-olt-traps-');
+        $this->assertNotFalse($syslogPath);
+        $this->assertNotFalse($trapPath);
+
+        try {
+            $trapRecord = [
+                'received' => '2026-12-29 23:20:00',
+                'source_ip' => '192.168.1.50',
+                'version' => 'SNMPv2c',
+                'trap_oid' => '1.3.6.1.4.1.2011.2.317',
+                'varbinds' => array_map(
+                    static fn (string|int $value): array => [
+                        'oid' => '1.3.6.1.4.1.2011.2.317',
+                        'value' => $value,
+                    ],
+                    [0, 7, 15, '192.168.1.50', 423, '0.0.0.0', 258],
+                ),
+            ];
+            file_put_contents($syslogPath, '');
+            file_put_contents($trapPath, json_encode($trapRecord).PHP_EOL);
+            config()->set('huawei_olt.syslog.path', $syslogPath);
+            config()->set('huawei_olt.traps.path', $trapPath);
+            config()->set('huawei_olt.syslog.sources.huawei_ip', '192.168.1.50');
+            URL::forceRootUrl('http://localhost');
+            $this->actingAs(new User);
+
+            $this->get(route('huwaie.logs.recent'))
+                ->assertOk()
+                ->assertJsonPath(
+                    'logs.0.message',
+                    'event=SERVICE_PORT_CONFIG_REMOVED; Service-port 258 deleted successfully via '
+                        .'SNMP/internal OLT process (reported IP 0.0.0.0)',
+                )
+                ->assertJsonPath('logs.0.category', 'success')
+                ->assertJsonPath('logs.0.source_name', 'Huawei OLT')
+                ->assertJsonPath('logs.0.transport', 'SNMP Trap');
+        } finally {
+            if (is_file($syslogPath)) {
+                unlink($syslogPath);
+            }
+            if (is_file($trapPath)) {
+                unlink($trapPath);
+            }
+        }
+    }
+
     public function test_recent_endpoint_includes_snmp_traps_with_source_and_transport(): void
     {
         $syslogPath = tempnam(sys_get_temp_dir(), 'huawei-olt-syslog-');

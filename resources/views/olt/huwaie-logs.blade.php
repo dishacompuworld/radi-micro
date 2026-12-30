@@ -23,12 +23,11 @@
     <div class="card">
         <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
             <div class="d-flex align-items-center flex-wrap gap-2">
-                <span class="text-muted small">Syslog UDP {{ $port }}</span>
                 <span class="border-start mx-1" aria-hidden="true"></span>
                 <button id="start-huawei-traps" type="button" class="btn btn-success btn-sm">Start Trap Service</button>
                 <button id="stop-huawei-traps" type="button" class="btn btn-danger btn-sm d-none">Stop Trap Service</button>
                 <span id="huawei-trap-status" class="badge bg-secondary">Checking...</span>
-                <span class="text-muted small">SNMP UDP {{ $trapPort }}</span>
+                
             </div>
             <div class="d-flex align-items-center gap-2">
                 <span class="text-muted small" id="last-updated">Waiting for logs...</span>
