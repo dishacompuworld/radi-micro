@@ -50,14 +50,20 @@ class SnmpTrapDecoder
         throw new InvalidArgumentException('SNMP message is not a supported trap PDU.');
     }
 
-    public function formatTrapMessage(string $version, string $trapOid, array $varbinds, ?string $ontName = null): string
+    public function formatTrapMessage(
+        string $version,
+        string $trapOid,
+        array $varbinds,
+        ?string $ontName = null,
+        ?string $ontPower = null,
+    ): string
     {
         $name = $this->trapName($trapOid);
         if ($version === 'SNMPv1' && $name === 'SNMPv2c trap') {
             $name = 'SNMPv1 trap';
         }
 
-        return $this->formatMessage($name, $trapOid, $varbinds, $ontName);
+        return $this->formatMessage($name, $trapOid, $varbinds, $ontName, $ontPower);
     }
 
     /**
@@ -116,6 +122,118 @@ class SnmpTrapDecoder
             || ! is_int($values[11] ?? null)
             || $values[11] < 0
             || $values[11] > 15
+            || ! is_int($values[12] ?? null)
+            || $values[12] < 0
+            || $values[12] > 254
+        ) {
+            return null;
+        }
+
+        return [
+            'pon' => '0/'.$values[10].'/'.$values[11],
+            'ont_id' => $values[12],
+        ];
+    }
+
+    /**
+     * @return array{pon: string, ont_id: int}|null
+     */
+    public function huaweiOntIdentity(string $trapOid, array $varbinds): ?array
+    {
+        if ($trapOid !== self::HUAWEI_MA5800_X2_OID) {
+            return null;
+        }
+
+        $details = array_values(array_filter(
+            $varbinds,
+            static fn (array $varbind): bool => ! in_array(
+                $varbind['oid'] ?? null,
+                [self::SYS_UPTIME_OID, self::SNMP_TRAP_OID],
+                true,
+            ),
+        ));
+        $detailOids = array_unique(array_column($details, 'oid'));
+        if (count($details) < 13 || count($detailOids) !== 1 || reset($detailOids) !== $trapOid) {
+            return null;
+        }
+
+        $values = array_column($details, 'value');
+
+        if (
+            in_array($values[1] ?? null, [3, 4, 5], true)
+            && in_array($values[2] ?? null, [2], true)
+            && ($values[9] ?? null) === 0
+            && is_int($values[10] ?? null)
+            && $values[10] >= 0
+            && $values[10] <= 15
+            && is_int($values[11] ?? null)
+            && $values[11] >= 0
+            && $values[11] <= 15
+            && is_int($values[12] ?? null)
+            && $values[12] >= 0
+            && $values[12] <= 254
+        ) {
+            return [
+                'pon' => '0/'.$values[10].'/'.$values[11],
+                'ont_id' => $values[12],
+            ];
+        }
+
+        $pon = $this->decodeHuaweiGponIfIndex($values[7] ?? '');
+        if (
+            in_array($values[1] ?? null, [3, 4], true)
+            && in_array($values[2] ?? null, [3], true)
+            && $pon !== null
+            && is_int($values[8] ?? null)
+            && $values[8] >= 0
+            && $values[8] <= 254
+        ) {
+            return [
+                'pon' => $pon,
+                'ont_id' => $values[8],
+            ];
+        }
+
+        return null;
+    }
+
+    /**
+     * @return array{pon: string, ont_id: int}|null
+     */
+    public function huaweiGponAlarmIdentity(string $trapOid, array $varbinds): ?array
+    {
+        if ($trapOid !== self::HUAWEI_MA5800_X2_OID) {
+            return null;
+        }
+
+        $details = array_values(array_filter(
+            $varbinds,
+            static fn (array $varbind): bool => ! in_array(
+                $varbind['oid'] ?? null,
+                [self::SYS_UPTIME_OID, self::SNMP_TRAP_OID],
+                true,
+            ),
+        ));
+        $detailOids = array_unique(array_column($details, 'oid'));
+        if (count($details) < 13 || count($detailOids) !== 1 || reset($detailOids) !== $trapOid) {
+            return null;
+        }
+
+        $values = array_column($details, 'value');
+        if (
+            ($values[0] ?? null) !== 0
+            || ($values[1] ?? null) !== 2
+            || ($values[2] ?? null) !== 2
+            || ($values[4] ?? null) !== 772907009
+            || ($values[6] ?? null) !== 771751937
+            || ($values[7] ?? null) !== 27
+            || ($values[9] ?? null) !== 0
+            || ! is_int($values[10] ?? null)
+            || $values[10] < 0
+            || $values[10] > 15
+            || ! is_int($values[11] ?? null)
+            || $values[11] < 0
+            || $values[11] > 254
             || ! is_int($values[12] ?? null)
             || $values[12] < 0
             || $values[12] > 254
@@ -325,7 +443,13 @@ class SnmpTrapDecoder
         };
     }
 
-    private function formatMessage(string $name, string $trapOid, array $varbinds, ?string $ontName = null): string
+    private function formatMessage(
+        string $name,
+        string $trapOid,
+        array $varbinds,
+        ?string $ontName = null,
+        ?string $ontPower = null,
+    ): string
     {
         $details = [];
         $parts = [];
@@ -345,7 +469,7 @@ class SnmpTrapDecoder
         ) {
             $knownEvent = $this->formatKnownHuaweiEvent($details, $ontName);
             if ($knownEvent !== null) {
-                return $knownEvent;
+                return $this->appendOntDatabaseDetails($knownEvent, $ontName, $ontPower);
             }
         }
 
@@ -390,6 +514,24 @@ class SnmpTrapDecoder
         }
 
         $message = $name.($trapOid !== '' ? ' ['.$trapOid.']' : '');
+
+        $rendered = $parts === [] ? $message : $message.'; '.implode('; ', $parts);
+
+        return $this->appendOntDatabaseDetails($rendered, $ontName, $ontPower);
+    }
+
+    private function appendOntDatabaseDetails(string $message, ?string $ontName, ?string $ontPower): string
+    {
+        $name = trim((string) $ontName);
+        $power = trim((string) $ontPower);
+        $parts = [];
+
+        if ($name !== '' && ! str_contains($message, $name)) {
+            $parts[] = 'ONT name: '.$name;
+        }
+        if ($power !== '' && ! str_contains($message, $power)) {
+            $parts[] = 'ONT RX power: '.$power;
+        }
 
         return $parts === [] ? $message : $message.'; '.implode('; ', $parts);
     }
@@ -666,6 +808,64 @@ class SnmpTrapDecoder
         }
 
         if (
+            count($values) >= 16
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 2
+            && ($values[2] ?? null) === 2
+            && is_string($values[3] ?? null)
+            && filter_var($values[3], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && ($values[4] ?? null) === 772907009
+            && is_int($values[5] ?? null)
+            && ($values[6] ?? null) === 771751937
+            && ($values[7] ?? null) === 27
+            && $this->isHuaweiTimestamp($values[8] ?? null)
+            && ($values[9] ?? null) === 0
+            && is_int($values[10] ?? null)
+            && $values[10] >= 0
+            && is_int($values[11] ?? null)
+            && $values[11] >= 0
+            && is_int($values[12] ?? null)
+            && $values[12] >= 0
+        ) {
+            $pon = $values[9].'/'.$values[10].'/'.$values[11];
+            $ontName = trim((string) $ontName);
+            $identity = $ontName === ''
+                ? 'ONT '.$values[12]
+                : 'ONT '.$values[12].' ('.$ontName.')';
+
+            return 'event=GPON_MAJOR_ALARM_RAISED; Major GPON/ONT alarm raised: '.$identity
+                .' at GPON '.$pon
+                .' (object 0x2E118001 / 772907009; alarm 0x2E000001 / 771751937)'
+                .'; cause flags '.$values[13].'/'.$values[14].'/'.$values[15]
+                .'; trap sequence '.$values[5].'; source '.$values[3];
+        }
+
+        if (
+            count($values) >= 13
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 5
+            && ($values[2] ?? null) === 2
+            && is_string($values[3] ?? null)
+            && filter_var($values[3], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && ($values[4] ?? null) === 772972545
+            && is_int($values[5] ?? null)
+            && ($values[6] ?? null) === 771751938
+            && ($values[7] ?? null) === 11
+            && $this->isHuaweiTimestamp($values[8] ?? null)
+            && ($values[9] ?? null) === 0
+            && is_int($values[10] ?? null)
+            && $values[10] >= 0
+            && is_int($values[11] ?? null)
+            && $values[11] >= 0
+        ) {
+            $pon = $values[9].'/'.$values[10].'/'.$values[11];
+
+            return 'event=GPON_PORT_ALARM_CLEARED; GPON port alarm cleared at '.$pon
+                .' (object 0x2E128001 / 772972545; alarm 0x2E000002 / 771751938)'
+                .'; trap sequence '.$values[5].'; source '.$values[3];
+        }
+
+        if (
             count($values) >= 15
             && ($values[0] ?? null) === 0
             && ($values[1] ?? null) === 3
@@ -694,6 +894,38 @@ class SnmpTrapDecoder
             return 'event=ETHERNET_UPLINK_WARNING; Ethernet/uplink warning at Frame '.$values[9]
                 .', Slot '.$values[10].', Port '.$values[11].' (sub-event '.$values[12]
                 .'; peer IP '.$values[13].'; board '.$boardMatch['model'].')';
+        }
+
+        if (
+            count($values) >= 12
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 2
+            && ($values[2] ?? null) === 2
+            && is_string($values[3] ?? null)
+            && filter_var($values[3], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && in_array($values[4] ?? null, [186646545, 186646546], true)
+            && is_int($values[5] ?? null)
+            && in_array($values[6] ?? null, [184549393, 184549394], true)
+            && ($values[7] ?? null) === 10
+            && $this->isHuaweiTimestamp($values[8] ?? null)
+            && is_int($values[9] ?? null)
+            && is_int($values[10] ?? null)
+            && is_string($values[11] ?? null)
+            && preg_match(
+                '/\A(?<model>[A-Za-z0-9-]+)_'.preg_quote((string) $values[9], '/')
+                    .'_'.preg_quote((string) $values[10], '/').'\z/',
+                $values[11],
+                $boardMatch,
+            ) === 1
+        ) {
+            $objectHex = $values[4] === 186646545 ? '0x0B200011' : '0x0B200012';
+            $alarmHex = $values[6] === 184549393 ? '0x0B000011' : '0x0B000012';
+
+            return 'event=BOARD_HARDWARE_ALARM; Board hardware alarm raised: '
+                .$boardMatch['model'].' in Frame '.$values[9].', Slot '.$values[10]
+                .' (object '.$objectHex.' / '.$values[4]
+                .'; alarm '.$alarmHex.' / '.$values[6].')'
+                .'; trap sequence '.$values[5].'; source '.$values[3];
         }
 
         $boardModelIndex = is_string($values[14] ?? null) ? 14 : 15;
@@ -970,6 +1202,118 @@ class SnmpTrapDecoder
         }
 
         if (
+            count($values) >= 12
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 4
+            && ($values[2] ?? null) === 3
+            && is_string($values[3] ?? null)
+            && filter_var($values[3], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && ($values[4] ?? null) === 416
+            && is_int($values[5] ?? null)
+            && is_int($values[6] ?? null)
+            && is_int($values[7] ?? null)
+            && $values[7] >= 0
+            && $values[7] <= 15
+            && is_int($values[8] ?? null)
+            && $values[8] >= 0
+            && $values[8] <= 254
+            && is_int($values[10] ?? null)
+            && $values[10] >= 1
+            && in_array($values[11] ?? null, [1, 2], true)
+        ) {
+            $isUp = $values[11] === 1;
+            $event = $isUp ? 'UNI_LINK_UP' : 'UNI_LINK_DOWN';
+            $pon = $values[5].'/'.$values[6].'/'.$values[7];
+            $ontName = trim((string) $ontName);
+            $ontNameSuffix = $ontName === '' ? '' : ' ('.$ontName.')';
+
+            return 'event='.$event.'; ONT UNI link '.($isUp ? 'up' : 'down')
+                .': ONT '.$values[8].$ontNameSuffix
+                .' LAN '.$values[10].' (ETH) at GPON '.$pon;
+        }
+
+        if (
+            count($values) >= 11
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 4
+            && ($values[2] ?? null) === 5
+            && ($values[3] ?? null) === '0.0.0.0'
+            && is_int($values[4] ?? null)
+            && is_int($values[5] ?? null)
+            && is_int($values[6] ?? null)
+            && is_int($values[7] ?? null)
+            && is_int($values[8] ?? null)
+            && is_int($values[9] ?? null)
+            && is_string($values[10] ?? null)
+        ) {
+            $parameters = $values[8].', '.$values[9];
+
+            return 'event=GPON_INTERNAL_NOTICE; Internal GPON/L2 notice: sub-event '
+                .$values[4].'; frame '.$values[5].', slot '.$values[6]
+                .'; value '.$values[7].'; parameters '.$parameters
+                .'; source internal OLT process (0.0.0.0)';
+        }
+
+        if (
+            count($values) >= 7
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 4
+            && ($values[2] ?? null) === 3
+            && is_string($values[3] ?? null)
+            && filter_var($values[3], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && ($values[4] ?? null) === 15
+            && is_int($values[5] ?? null)
+            && is_int($values[6] ?? null)
+        ) {
+            $pon = $values[5].'/'.$values[6];
+
+            return 'event=BOARD_SUBSYSTEM_NOTICE; Board/subsystem notification: event type 15'
+                .'; Frame '.$values[5].', Slot '.$values[6]
+                .'; location '.$pon.'; source '.$values[3];
+        }
+
+        if (
+            count($values) >= 8
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 4
+            && ($values[2] ?? null) === 3
+            && is_string($values[3] ?? null)
+            && filter_var($values[3], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && ($values[4] ?? null) === 16
+            && is_int($values[5] ?? null)
+            && is_int($values[6] ?? null)
+            && is_int($values[7] ?? null)
+        ) {
+            $state = match ($values[7]) {
+                1 => 'active/enabled/up',
+                0 => 'inactive/disabled/down',
+                default => 'state '.$values[7],
+            };
+
+            return 'event=BOARD_SUBSYSTEM_STATE; Board/subsystem state notification'
+                .': event type 16; Frame '.$values[5].', Slot '.$values[6]
+                .'; location '.$values[5].'/'.$values[6].'; state '.$state
+                .'; source '.$values[3];
+        }
+
+        if (
+            count($values) >= 9
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 4
+            && ($values[2] ?? null) === 2
+            && is_string($values[3] ?? null)
+            && filter_var($values[3], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && ($values[4] ?? null) === 119537670
+            && is_int($values[5] ?? null)
+            && ($values[6] ?? null) === 117440544
+            && ($values[7] ?? null) === 10
+        ) {
+            return 'event=SYSTEM_ALARM; Huawei system/board alarm: object 0x07200006'
+                .' (119537670); alarm 0x07000020 (117440544)'
+                .'; trap sequence '.$values[5].'; source '.$values[3];
+        }
+
+        if (
             count($values) >= 13
             && ($values[0] ?? null) === 0
             && ($values[1] ?? null) === 3
@@ -1231,6 +1575,25 @@ class SnmpTrapDecoder
      */
     private function huaweiUniIdentityFromValues(array $values): ?array
     {
+        if (
+            count($values) >= 12
+            && ($values[0] ?? null) === 0
+            && ($values[1] ?? null) === 4
+            && ($values[2] ?? null) === 3
+            && ($values[4] ?? null) === 416
+            && is_int($values[5] ?? null)
+            && is_int($values[6] ?? null)
+            && is_int($values[7] ?? null)
+            && is_int($values[8] ?? null)
+            && $values[8] >= 0
+            && $values[8] <= 254
+        ) {
+            return [
+                'pon' => $values[5].'/'.$values[6].'/'.$values[7],
+                'ont_id' => $values[8],
+            ];
+        }
+
         $pon = $this->decodeHuaweiGponIfIndex($values[7] ?? '');
         if (
             count($values) < 12

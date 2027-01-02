@@ -35,9 +35,6 @@
             </div>
         </div>
         <div class="card-body">
-            <div class="alert alert-info" role="status">
-                Huawei syslog entries from {{ $huaweiSourceIp }} and Huawei MA5800-X2 SNMP traps are shown here.
-            </div>
             <div id="huawei-trap-service-error" class="alert alert-danger d-none" role="alert"></div>
             <div id="huawei-log-error" class="alert alert-danger d-none" role="alert"></div>
             <div class="row g-2 mb-3">

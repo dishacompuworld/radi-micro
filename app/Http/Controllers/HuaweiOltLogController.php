@@ -86,6 +86,8 @@ class HuaweiOltLogController extends Controller
                     'uni_identity' => $decoder->huaweiUniIdentity($trapOid, $varbinds),
                     'run_state' => $decoder->huaweiRunState($trapOid, $varbinds),
                     'mac_identity' => $decoder->huaweiMacIdentity($trapOid, $varbinds),
+                    'gpon_alarm_identity' => $decoder->huaweiGponAlarmIdentity($trapOid, $varbinds),
+                    'ont_identity' => $decoder->huaweiOntIdentity($trapOid, $varbinds),
                 ];
             }
 
@@ -93,20 +95,24 @@ class HuaweiOltLogController extends Controller
                 array_column($traps, 'uni_identity'),
                 array_column($traps, 'run_state'),
                 array_column($traps, 'mac_identity'),
+                array_column($traps, 'gpon_alarm_identity'),
+                array_column($traps, 'ont_identity'),
             )));
-            $ontNames = [];
+            $ontDetails = [];
             if ($ontIdentities !== []) {
                 $ponPorts = array_values(array_unique(array_column($ontIdentities, 'pon')));
                 $ontIds = array_values(array_unique(array_column($ontIdentities, 'ont_id')));
                 $onts = HuaweiOnt::query()
                     ->whereIn('pon', $ponPorts)
                     ->whereIn('ont_id', $ontIds)
-                    ->get(['pon', 'ont_id', 'description']);
+                    ->get(['pon', 'ont_id', 'description', 'rx_power']);
                 foreach ($onts as $ont) {
                     $description = trim((string) $ont->description);
-                    if ($description !== '') {
-                        $ontNames[$ont->pon.'|'.$ont->ont_id] = $description;
-                    }
+                    $rxPower = trim((string) $ont->rx_power);
+                    $ontDetails[$ont->pon.'|'.$ont->ont_id] = [
+                        'name' => $description !== '' ? $description : null,
+                        'power' => $rxPower !== '' ? $rxPower : null,
+                    ];
                 }
             }
 
@@ -122,9 +128,17 @@ class HuaweiOltLogController extends Controller
                 if ($identity === null) {
                     $identity = $entry['mac_identity'];
                 }
-                $ontName = $identity === null
+                if ($identity === null) {
+                    $identity = $entry['gpon_alarm_identity'];
+                }
+                if ($identity === null) {
+                    $identity = $entry['ont_identity'];
+                }
+                $ontDetailsForIdentity = $identity === null
                     ? null
-                    : ($ontNames[$identity['pon'].'|'.$identity['ont_id']] ?? null);
+                    : ($ontDetails[$identity['pon'].'|'.$identity['ont_id']] ?? null);
+                $ontName = $ontDetailsForIdentity['name'] ?? null;
+                $ontPower = $ontDetailsForIdentity['power'] ?? null;
                 if ($entry['run_state'] !== null) {
                     $attributes = [
                         'status' => $entry['run_state']['status'],
@@ -143,7 +157,7 @@ class HuaweiOltLogController extends Controller
                         ->update($attributes);
                 }
                 $message = $varbinds !== []
-                    ? $decoder->formatTrapMessage($version, $trapOid, $varbinds, $ontName)
+                    ? $decoder->formatTrapMessage($version, $trapOid, $varbinds, $ontName, $ontPower)
                     : (string) ($trap['message'] ?? '');
                 $sourceIp = (string) ($trap['source_ip'] ?? '');
                 $logs[] = [
@@ -325,10 +339,10 @@ class HuaweiOltLogController extends Controller
         ) {
             return 'informational';
         }
-        if (preg_match('/event=(?:LOGIN_SUCCESS|ONT_ONLINE|ONT_ADDED|ONT_AUTO_FIND|ONT_AUTO_FIND_DETAILS|ONT_LINE_PROFILE_APPLIED|ONT_WAN_PROFILE_APPLIED|ONT_WAN_PROFILE_REMOVED|SERVICE_PORT_CONFIG_APPLIED|SERVICE_PORT_CONFIG_REMOVED|RECOVERED|CONFIG_SAVE_COMPLETED|DYING_GASP_CLEARED|LOS_CLEARED|OPTICAL_LOW_CLEARED|SIGNAL_DEGRADE_CLEARED)\b/i', $message)) {
+        if (preg_match('/event=(?:LOGIN_SUCCESS|ONT_ONLINE|ONT_ADDED|ONT_AUTO_FIND|ONT_AUTO_FIND_DETAILS|ONT_LINE_PROFILE_APPLIED|ONT_WAN_PROFILE_APPLIED|ONT_WAN_PROFILE_REMOVED|SERVICE_PORT_CONFIG_APPLIED|SERVICE_PORT_CONFIG_REMOVED|GPON_PORT_ALARM_CLEARED|RECOVERED|CONFIG_SAVE_COMPLETED|DYING_GASP_CLEARED|LOS_CLEARED|OPTICAL_LOW_CLEARED|SIGNAL_DEGRADE_CLEARED)\b/i', $message)) {
             return 'success';
         }
-        if (preg_match('/event=(?:ONT_OFFLINE|ONT_LOSI|DYING_GASP|ROGUE_ONT|BOARD_HARDWARE_ALARM)\b/i', $message)) {
+        if (preg_match('/event=(?:ONT_OFFLINE|ONT_LOSI|DYING_GASP|ROGUE_ONT|BOARD_HARDWARE_ALARM|SYSTEM_ALARM|GPON_MAJOR_ALARM_RAISED)\b/i', $message)) {
             return 'critical';
         }
         if (preg_match('/event=(?:DYING_GASP_CLEARED|LOS_CLEARED)\b/i', $message)) {
@@ -340,7 +354,7 @@ class HuaweiOltLogController extends Controller
         if (preg_match('/event=OPTICAL_LOW\b/i', $message)) {
             return 'warning';
         }
-        if (preg_match('/event=(?:LOGOUT|SSH_SESSION_OPEN|CONFIG_SAVE_STARTED|SYSTEM_STATE_CHANGE|ONT_PROVISIONING_AUDIT|ONT_LINE_PROFILE_CONFIG_CHANGE|SERVICE_PORT_CONFIG_CHANGE|UNI_LINK_UP|UNI_LINK_DOWN)\b/i', $message)) {
+        if (preg_match('/event=(?:LOGOUT|SSH_SESSION_OPEN|CONFIG_SAVE_STARTED|SYSTEM_STATE_CHANGE|GPON_INTERNAL_NOTICE|BOARD_SUBSYSTEM_NOTICE|BOARD_SUBSYSTEM_STATE|ONT_PROVISIONING_AUDIT|ONT_LINE_PROFILE_CONFIG_CHANGE|SERVICE_PORT_CONFIG_CHANGE|UNI_LINK_UP|UNI_LINK_DOWN)\b/i', $message)) {
             return 'informational';
         }
         if (preg_match('/\blinkDown\b/i', $message)) {

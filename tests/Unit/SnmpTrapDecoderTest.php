@@ -299,6 +299,20 @@ class SnmpTrapDecoderTest extends TestCase
         );
     }
 
+    public function test_it_resolves_common_huawei_ont_alarm_identity(): void
+    {
+        $decoder = new SnmpTrapDecoder;
+        $identity = $decoder->huaweiOntIdentity(
+            '1.3.6.1.4.1.2011.2.317',
+            $this->huaweiVarbinds([
+                0, 4, 2, '192.168.1.50', 772874247, 2081, 771751961, 27,
+                '2027-01-01 20:00:00Z', 0, 2, 8, 7, 'G2425GA',
+            ]),
+        );
+
+        $this->assertSame(['pon' => '0/2/8', 'ont_id' => 7], $identity);
+    }
+
     public function test_it_resolves_huawei_mac_event_ont_identity(): void
     {
         $decoder = new SnmpTrapDecoder;
@@ -318,12 +332,12 @@ class SnmpTrapDecoderTest extends TestCase
         $message = $this->formatHuaweiPayload([
             0, 4, 2, '183.87.185.142', 1677721601, 40123, 1677721601, 10,
             '2026-12-30 06:02:21Z', 0, 2, 8, 0, 3, 0, '8C90-2DF2-BB2A', 8, 0,
-        ], 'TureCafeFTTH');
+        ], 'TureCafeFTTH', '-18.25 dBm');
 
         $this->assertSame(
             'event=ONT_MAC_EVENT; Recurring MAC event: MAC 8C90:2DF2:BB2A'
                 .' at ONT 0 (TureCafeFTTH) on GPON 0/2/8; GEM port 8; trap sequence 40123'
-                .'; source 183.87.185.142',
+                .'; source 183.87.185.142; ONT RX power: -18.25 dBm',
             $message,
         );
     }
@@ -457,6 +471,66 @@ class SnmpTrapDecoderTest extends TestCase
                 'firmware_version' => 'V3.0.5',
             ],
             $decoder->huaweiRunState('1.3.6.1.4.1.2011.2.317', $varbinds),
+        );
+    }
+
+    public function test_it_formats_huawei_board_subsystem_state_payload(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 4, 3, '192.168.1.50', 16, 0, 4, 1,
+        ]);
+
+        $this->assertSame(
+            'event=BOARD_SUBSYSTEM_STATE; Board/subsystem state notification'
+                .': event type 16; Frame 0, Slot 4; location 0/4'
+                .'; state active/enabled/up; source 192.168.1.50',
+            $message,
+        );
+    }
+
+    public function test_it_formats_huawei_board_subsystem_notice_payload(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 4, 3, '192.168.1.50', 15, 0, 4,
+        ]);
+
+        $this->assertSame(
+            'event=BOARD_SUBSYSTEM_NOTICE; Board/subsystem notification: event type 15'
+                .'; Frame 0, Slot 4; location 0/4; source 192.168.1.50',
+            $message,
+        );
+    }
+
+    public function test_it_formats_huawei_internal_gpon_notice_payload(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 4, 5, '0.0.0.0', 3, 0, 4, 148740, 2, 10, '',
+        ]);
+
+        $this->assertSame(
+            'event=GPON_INTERNAL_NOTICE; Internal GPON/L2 notice: sub-event 3'
+                .'; frame 0, slot 4; value 148740; parameters 2, 10'
+                .'; source internal OLT process (0.0.0.0)',
+            $message,
+        );
+    }
+
+    public function test_it_formats_huawei_416_split_pon_uni_link_events(): void
+    {
+        $linkDown = $this->formatHuaweiPayload([
+            0, 4, 3, '192.168.1.50', 416, 0, 2, 2, 0, '????', 1, 2,
+        ], 'TureCafeFTTH');
+        $linkUp = $this->formatHuaweiPayload([
+            0, 4, 3, '192.168.1.50', 416, 0, 2, 2, 0, '????', 1, 1,
+        ], 'TureCafeFTTH');
+
+        $this->assertSame(
+            'event=UNI_LINK_DOWN; ONT UNI link down: ONT 0 (TureCafeFTTH) LAN 1 (ETH) at GPON 0/2/2',
+            $linkDown,
+        );
+        $this->assertSame(
+            'event=UNI_LINK_UP; ONT UNI link up: ONT 0 (TureCafeFTTH) LAN 1 (ETH) at GPON 0/2/2',
+            $linkUp,
         );
     }
 
@@ -655,6 +729,97 @@ class SnmpTrapDecoderTest extends TestCase
         $this->assertSame(
             'event=OPTICAL_LOW_CLEARED; Optical signal level recovered: ONT 21 (VijayKumbharAliONU) at GPON 0/2/4',
             $cleared
+        );
+    }
+
+    public function test_it_formats_huawei_system_board_alarm_payload(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 4, 2, '192.168.1.50', 119537670, 40157, 117440544, 10,
+            '2026-12-30 17:49:25Z',
+        ]);
+
+        $this->assertSame(
+            'event=SYSTEM_ALARM; Huawei system/board alarm: object 0x07200006'
+                .' (119537670); alarm 0x07000020 (117440544)'
+                .'; trap sequence 40157; source 192.168.1.50',
+            $message,
+        );
+    }
+
+    public function test_it_resolves_huawei_major_gpon_alarm_identity(): void
+    {
+        $decoder = new SnmpTrapDecoder;
+        $identity = $decoder->huaweiGponAlarmIdentity(
+            '1.3.6.1.4.1.2011.2.317',
+            $this->huaweiVarbinds([
+                0, 2, 2, '192.168.1.50', 772907009, 14120, 771751937, 27,
+                '2027-01-01 18:57:50Z', 0, 2, 2, 1, 1, 0, '--',
+            ]),
+        );
+
+        $this->assertSame(['pon' => '0/2/2', 'ont_id' => 1], $identity);
+    }
+
+    public function test_it_formats_huawei_major_gpon_alarm_raised_payload(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 2, 2, '192.168.1.50', 772907009, 14120, 771751937, 27,
+            '2027-01-01 18:57:50Z', 0, 2, 2, 1, 1, 0, '--',
+        ], 'officeTplink');
+
+        $this->assertSame(
+            'event=GPON_MAJOR_ALARM_RAISED; Major GPON/ONT alarm raised: ONT 1 (officeTplink)'
+                .' at GPON 0/2/2 (object 0x2E118001 / 772907009; alarm 0x2E000001 / 771751937)'
+                .'; cause flags 1/0/--; trap sequence 14120; source 192.168.1.50',
+            $message,
+        );
+    }
+
+    public function test_it_formats_huawei_gpon_port_alarm_clear_payload(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 5, 2, '192.168.1.50', 772972545, 14149, 771751938, 11,
+            '2027-01-01 20:07:49Z', 0, 2, 2, '--',
+        ]);
+
+        $this->assertSame(
+            'event=GPON_PORT_ALARM_CLEARED; GPON port alarm cleared at 0/2/2'
+                .' (object 0x2E128001 / 772972545; alarm 0x2E000002 / 771751938)'
+                .'; trap sequence 14149; source 192.168.1.50',
+            $message,
+        );
+    }
+
+    public function test_it_formats_huawei_second_board_alarm_raised_payload(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 2, 2, '192.168.1.50', 186646546, 40353, 184549394, 10,
+            '2027-01-01 17:43:21Z', 0, 4, 'H901MPSG_0_4',
+        ]);
+
+        $this->assertSame(
+            'event=BOARD_HARDWARE_ALARM; Board hardware alarm raised: H901MPSG'
+                .' in Frame 0, Slot 4 (object 0x0B200012 / 186646546'
+                .'; alarm 0x0B000012 / 184549394); trap sequence 40353'
+                .'; source 192.168.1.50',
+            $message,
+        );
+    }
+
+    public function test_it_formats_huawei_board_alarm_raised_payload(): void
+    {
+        $message = $this->formatHuaweiPayload([
+            0, 2, 2, '192.168.1.50', 186646545, 40351, 184549393, 10,
+            '2027-01-01 17:43:11Z', 0, 4, 'H901MPSG_0_4',
+        ]);
+
+        $this->assertSame(
+            'event=BOARD_HARDWARE_ALARM; Board hardware alarm raised: H901MPSG'
+                .' in Frame 0, Slot 4 (object 0x0B200011 / 186646545'
+                .'; alarm 0x0B000011 / 184549393); trap sequence 40351'
+                .'; source 192.168.1.50',
+            $message,
         );
     }
 
@@ -1036,13 +1201,18 @@ class SnmpTrapDecoderTest extends TestCase
         $this->assertFalse($decoder->isDuplicateVtySessionTrap('1.2.3', $opened));
     }
 
-    private function formatHuaweiPayload(array $values, ?string $ontName = null): string
+    private function formatHuaweiPayload(
+        array $values,
+        ?string $ontName = null,
+        ?string $ontPower = null,
+    ): string
     {
         return (new SnmpTrapDecoder)->formatTrapMessage(
             'SNMPv2c',
             '1.3.6.1.4.1.2011.2.317',
             $this->huaweiVarbinds($values),
             $ontName,
+            $ontPower,
         );
     }
 
